@@ -9,7 +9,7 @@
 | 交付文件 | `database/01_schema.sql`（DDL）、`database/02_seed_sample.sql`（样例数据）、`database/README.md`（导入说明） |
 | 状态 | Draft，待评审后进入步骤 5 OpenAPI 与步骤 6 技术方案 |
 
-> 说明：本文描述表结构设计、模块归属、索引/约束与样例数据口径；DDL 以 `database/01_schema.sql` 为准。
+> 说明：本文描述表结构设计、模块归属、索引/约束与样例数据口径；运行时以 Flyway 迁移为准，`database/01_schema.sql` 为对应结构快照。
 
 ---
 
@@ -117,6 +117,7 @@ audit_log.actor_id ──> iam_user.id（可空=系统/登录失败等）
 
 #### `chat_message_dedupe`（BR-13）
 - 关键列：`sender_id`、`conversation_id`、`reply_to_message_id`（无引用用 `0` 哨兵值，避免 NULL 破坏唯一索引）、`content_hash`（正文 SHA-256）、`dedupe_bucket`（应用计算的时间窗桶，例如 `epoch秒 / 60`）、`message_id`（命中的已有消息）。
+- V2 增加 intent_hash（完整请求指纹）、client_key_hash（可空）及发送人、会话、客户端键联合唯一约束。BR-13 与客户端键均需检查，完整指纹冲突返回 409，保留 24h。算法见 technical-design §3.4。
 - 唯一键 `(sender_id, conversation_id, reply_to_message_id, content_hash, dedupe_bucket)`：同一发送人+会话+引用+正文在同一时间窗重复提交时插入冲突，服务读取已有 `message_id` 返回（幂等），不重复落库、不重复写问题答复/审计。
 - 建议实现：服务端先查/Redis `SET NX` 快速去重；MySQL 唯一键作为最终一致性兜底；定期清理过期 bucket 记录。
 - 只保存哈希，不保存第二次明文正文。
@@ -298,16 +299,8 @@ audit_log.actor_id ──> iam_user.id（可空=系统/登录失败等）
 
 ## 8. 导入与验证
 
-```powershell
-# 1) 初始化表结构（会 DROP 同名表后重建，仅开发/测试库）
-mysql -u root -p < database/01_schema.sql
+按 [导入指南](../database/README.md) 对空库运行 Flyway 后再导入样例。实测记录见 [验收门禁](acceptance-gates.md) §9。
 
-# 2) 导入样例数据
-mysql -u root -p astra < database/02_seed_sample.sql
-```
-
-- DDL 已用脚本做结构校验：24 张表、47 个外键、外键引用的表/列全部存在；seed SQL 59 条 INSERT 覆盖 16 张有数据的表，列名全部匹配。
-- 本机当前 Docker daemon 未运行，未在真实 MySQL 实例执行导入；在安装 MySQL 8.0.16+ 或启动 Docker 后应按上命令实跑验证（特别是 `CHECK` 约束与 JSON 列）。
 - 样例账号：`U001`~`U020`（业务）、`SA01`（管理员），默认密码 `Astra@2026`（BCrypt）；上线/演示前建议修改。
 - `agent_model_config.api_key_encrypted` 为占位符，不能直接调用模型；由系统管理员在后台配置或由部署脚本注入后使用。
 
@@ -319,7 +312,7 @@ mysql -u root -p astra < database/02_seed_sample.sql
 - **P1 个人 Skill**：在 `agent_skill` 增加 `owner_id / scope / scope_department_id / review_status / version / usage_count / last_used_at` 等字段（或迁移到独立表），新增审核记录；
 - **P1 工作回顾/看板**：如需报告快照，新增 `wb_review_report`、`wb_review_note` 等只读聚合/快照表；看板优先基于现有表实时查询，必要时再建汇总表；
 - **P1 消息增强**：附件/已读等如需，另增 `chat_message_attachment`、`chat_read_receipt`，不得在 P0 表硬塞模拟字段；
-- **变更管理**：正式 Flyway 迁移脚本统一放在 `backend/astra-app/src/main/resources/db/migration/`（`V{n}__{description}.sql`，如 `V1__baseline.sql`、`V2__xxx.sql`；由 `application.yml` 的 `classpath:db/migration` 加载）。`database/01_schema.sql` 与 `database/02_seed_sample.sql` 是设计基线/样例参考，不直接作为运行时迁移目录；不直接改已发布 DDL，表归属/前缀规则遵循 `AGENTS.md` 与 `docs/domain-model.md`。
+- **变更管理**：正式 Flyway 迁移脚本统一放在 `backend/astra-app/src/main/resources/db/migration/`（`V{n}__{description}.sql`，如 `V1__baseline.sql`、`V2__message_replay.sql`；由 `application.yml` 的 `classpath:db/migration` 加载）。`database/01_schema.sql` 与 `database/02_seed_sample.sql` 是设计基线/样例参考，不直接作为运行时迁移目录；不直接改已发布 DDL，表归属/前缀规则遵循 `AGENTS.md` 与 `docs/domain-model.md`。
 
 ---
 
@@ -331,7 +324,7 @@ mysql -u root -p astra < database/02_seed_sample.sql
 | DB-02 | 跨模块物理外键 | 已建（47 个）保证完整性；如团队希望 0 跨模块 FK 可改为逻辑引用（不推荐，P0 数据量小） |
 | DB-03 | 问题 7 态/任务 3 态保留 | 已有枚举/字段；P0 只实现创建/指派/答复（问题）与创建/指派/完成（任务 P0 不强制 UI） |
 | DB-04 | 代码中生成 `message.code` 的规则 | 建议 `M` + yyyyMMdd + 序号或雪花段；需在步骤 5/6 确认唯一长度 ≤32 |
-| DB-05 | 幂等 bucket 窗口大小与清理策略 | 建议 60 秒窗口 + Redis 加速；过期记录定时清理/保留 24h |
+| DB-05 | 幂等 bucket 窗口大小与清理策略 | 默认 60 秒，Redis 加速；定时清理，保留 24h |
 | DB-06 | 审批 TTL 具体值、超时由谁驱动 | 建议 10 分钟（A-05），由 Harness/定时任务扫描 `agent_tool_approval.expires_at` 并取消；步骤 6 技术方案确认 |
 | DB-07 | `agent_skill.allowed_tools` JSON vs 关联表 | 当前 JSON（简单、白名单小）；如需按 Tool 统计/约束可改 `agent_skill_tool` 表（步骤 5 前可调整） |
 | DB-08 | 原始样例 `requires` 依赖链是否入库 | 当前只转 `CONTEXT_ONLY`，未建依赖表；若 Agent 事件分析需要依赖链，可增 `wb_event_evidence.depends_on` 或 JSON 并更新领域模型 |

@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 |---|---|
-| 版本 | v0.1（步骤 5 交付，待评审） |
-| 日期 | 2026-12-27 |
-| 契约文件 | **`docs/openapi.yaml`**（OpenAPI 3.0.3；34 个路径 / 40 个操作 / 72 个 schema） |
+| 版本 | v0.2（并行开发评审基线） |
+| 日期 | 2026-12-28 |
+| 契约文件 | **`docs/openapi.yaml`**（OpenAPI 3.0.3） |
 | 输入 | `docs/requirements.md`、`docs/domain-model.md`、`docs/ui-design.md`、`docs/database-design.md`、`docs/technical-design.md` |
-| 配套验证 | 已用 `yaml` 解析校验：34 paths、72 schemas、318 个 `$ref` 全部可解析（0 失效引用） |
+| 配套验证 | 在 frontend 执行 `npm run api:check`，输出当前操作、模型和引用计数 |
 
 > 本文件是 `openapi.yaml` 的阅读说明与补充约定（错误码、SSE 事件 payload、权限/幂等口径、需求追踪）。字段/路径以 `openapi.yaml` 为准。
 
@@ -26,7 +26,7 @@
 
 - 同步 JSON 接口统一响应：`{ "code": "OK", "message": "成功", "requestId": "req_...", "data": ... }`；删除/退出等无数据接口 `data: null`。
 - 失败：使用有意义的 HTTP 状态码 + `ApiError` `{ code, message, requestId, details? }`；`message` 为可直接展示的中文提示，不含堆栈/SQL/密钥。
-- 常见错误码（约定，步骤 6 实现时固化到 `ErrorCode` 枚举）：
+- 错误码（与 astra-common 的 `ErrorCode` 同步校验）：
 
 | HTTP | code | 场景 |
 |---|---|---|
@@ -41,15 +41,15 @@
 ### 1.3 分页、搜索、时间
 
 - 列表接口 `page` 从 1 开始、`pageSize` 默认 20、最大 100；响应 `{ items, page, pageSize, total }`。
-- 消息列表为游标分页：`beforeId`/`afterId` + `limit`（默认 60，最大 100），`items` 按时间升序，`hasMore` 表示是否还有更早消息，`nextBeforeId` 可作为下一页游标。
-- `q` 关键词搜索：通讯录（姓名/部门/岗位/角色/账号）、会话（名称/编号/最近消息摘要）、工作台（事件编号/标题/进展/问题/任务/证据摘要）、审计（动作/摘要/请求号/目标）。
-- 时间统一 `yyyy-MM-dd HH:mm:ss`（接口示例按 ISO 风格 `date-time` 展示；实现按 `Asia/Shanghai` 统一序列化，OpenAPI 阶段确认具体格式字段，建议与原型一致不带时区）。
+- 消息游标 `beforeId` 与 `afterId` 互斥（同时传返回 400），limit 默认 60、最大 100。无游标取最近一页，beforeId 向旧拉，afterId 向新拉，均不含游标，页内按 id 升序。hasMore 表示请求方向还有数据，向旧用 nextBeforeId、向新用 nextAfterId。
+- q 搜索范围见 OpenAPI 公共参数。工作台先做权限裁剪，再搜索、统计 counts，最后分类和分页。total 是当前分类总数。按 pending、related、evidenceTime 降序（空值最后），再按 itemType、itemId 升序。详情返回可见集合，P0 暂不截断问题、任务和证据，避免遗漏事项。Agent 历史用 beforeMessageId 向前翻页。
+- 时间使用 RFC 3339 带偏移的 date-time，例 `2026-11-03T11:19:00+08:00`。Java 传 OffsetDateTime，MySQL DATETIME 按 Asia/Shanghai 解释，纯日期为 yyyy-MM-dd。
 - ID 为数据库自增 `BIGINT`；业务编号（`account/code`）在响应中返回用于展示与引用。
 
 ### 1.4 幂等与并发
 
-- 发送消息：`POST /api/conversations/{conversationId}/messages` 与 `POST /api/workbench/replies` 受 BR-13 幂等保护（发送人+会话+引用+正文+时间窗）；可带 `X-Idempotency-Key`。重复请求返回同一 `message.id`，不重复落库/不重复推进问题状态。
-- 审批：`confirm`/`reject` 仅 Run 所属用户可调用；重复调用幂等返回已处理结果；已过期/已取消返回 `409` 或幂等结果（不重复执行写入）。
+- 聊天和工作台回复均执行 BR-13。发送人、会话、引用、正文在 60 秒内相同需查重；可额外传 X-Idempotency-Key（同一发送人和会话下原请求键保留 24 小时，重试复用该键）。完整请求相同返回 200、同一 message.id、deduplicated=true；不同入口、问题、引用证据或提及等参数冲突返回 409 CONFLICT，不补绑或谎报成功。首次成功 deduplicated=false。详见技术方案 §3.4。
+- 审批仅限 Run 本人。已决策后同向重试返回原决策，不重复执行；反向请求、超时或取消后提交返回 409 APPROVAL_ALREADY_DECIDED。过期记 REJECTED，工具置 CANCELLED，主动拒绝工具置 REJECTED。等待期间暂停 120 秒运行预算，审批独立有效 10 分钟。
 - Agent Run：同一会话同时最多一个 `RUNNING/WAITING_APPROVAL`，违反返回 `409 AGENT_RUN_ACTIVE`。
 - 问题答复：只能通过 `POST /api/workbench/replies`（可带 `questionId`）完成：由 workbench 编排，在同一事务内调用 core 发送普通消息 + 写 `wb_question_reply` + 将问题状态置 `REPLIED`；`POST /api/conversations/{conversationId}/messages` 是 core 的普通聊天接口，不接收 `questionId`、不访问工作台表、不改变问题状态。
 
@@ -82,16 +82,17 @@
 |---|---|---|
 | `GET /api/conversations` | 我的会话列表（filter=all/group/dm/at、q、分页） | FR-MSG-01/02/09 |
 | `POST /api/conversations/direct` | 获取或创建与指定用户单聊（通讯录/资料卡「发消息」入口调用） | FR-DIR-05、FR-MSG |
-| `GET /api/conversations/{conversationId}` | 会话信息（成员、可见消息数、可选相关事项） | FR-MSG-06 |
+| `GET /api/conversations/{conversationId}` | 会话信息（成员、可见消息数） | FR-MSG-06 |
 | `GET /api/conversations/{conversationId}/messages` | 会话消息游标分页 | FR-MSG-03 |
 | `POST /api/conversations/{conversationId}/messages` | 发送普通聊天消息（正文、引用、@；不含 questionId、不改问题状态；幂等） | FR-MSG-04/05/11 |
 | `GET /api/messages/{messageId}` | 可见消息及前后上下文（来源消息查看/定位） | FR-MSG-07、FR-WB-08 |
 | `GET /api/chat/stream` | 聊天 SSE 通知（`message.created` 等） | 实时通道（技术方案 §5） |
 
-### 2.4 Workbench（5）
+### 2.4 Workbench（6）
 
 | 方法与路径 | 说明 | 需求 |
 |---|---|---|
+| `GET /api/workbench/conversations/{conversationId}/questions` | 会话弹层相关事项分页，含可见答复消息 ID；与 core 会话信息独立加载 | FR-MSG-06、FR-WB-05 |
 | `GET /api/workbench/events` | 工作台列表（filter=mine/other/all、q、分页） | FR-WB-01/02/03/04 |
 | `GET /api/workbench/items/{itemType}/{itemId}` | 事件/独立问题详情（进展、问题、任务、证据、个人待办） | FR-WB-05 |
 | `POST /api/workbench/replies` | 工作台回复（已有可写会话、证据引用、可选关联问题） | FR-WB-06、FR-MSG-10 |
@@ -140,9 +141,8 @@
 响应 `text/event-stream`；帧格式：
 
 ```
-id: <eventSeq 可选>
 event: message.created
-data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03 11:19:00"}
+data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03T11:19:00+08:00"}
 ```
 
 | event | payload | 说明 |
@@ -152,9 +152,11 @@ data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03 11
 | 心跳 | 注释帧 `: ping` | 每 15s；客户端保持连接 |
 | 错误/关闭 | 服务端关闭连接 | 客户端指数退避重连 + 轮询兜底 |
 
+聊天 SSE 不提供历史回放。ChatEvent 是前端组合后的 {type, payload}，type 取 event 行，payload 取 data 行；只推通知。重连先订阅再刷新会话列表，从每个已缓存会话最后连续拉取的消息 id 用 afterId 补齐，直到 hasMore=false。按 message.id 去重，不拿通知 id 直接推进游标。
+
 ### 3.2 Agent Run SSE（`GET /api/agent/runs/{runId}/stream?afterSeq=N`）
 
-帧格式：`id: <seq>`、`event: <trace_type>`、`data: <AgentTraceEvent JSON>`；`AgentTraceEvent = { seq, type, payload, createdAt }`；`afterSeq` 重放 `seq > N` 的持久化轨迹再接入实时流。
+帧格式：`id: <seq>`、`event: <trace_type>`、`data: <AgentTraceEvent JSON>`；`AgentTraceEvent = { runId, seq, type, payload, createdAt }`；`afterSeq` 重放 `seq > N` 的持久化轨迹再接入实时流。
 
 | type | payload（约定） | 说明 |
 |---|---|---|
@@ -171,7 +173,7 @@ data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03 11
 
 - **写入 Tool 审批流程**：`tool_call`（readOnly=false）→ `approval_required` → 前端调 `POST /api/agent/approvals/{approvalId}/confirm|reject` → 服务端恢复运行 → `approval_decided` → `tool_result` → 后续文本/完成。确认/取消的 REST 响应 `ApprovalResult` 同时返回，SSE 负责同步弹窗/流程。
 - `contextRefs`：`POST /api/agent/sessions/{sessionId}/runs` 请求体携带 `[{type, id}]`；前端将 `@this` chip 转为对应 `EVENT/QUESTION/CONVERSATION/MESSAGE` id，服务端按当前用户权限解析；伪造/不可见返回 `403` 或在该 Run 内 `error`（不调用模型）。
-- 断开重连：前端重连时带 `afterSeq`（最后已处理事件的 `seq`）；已结束运行重放后关闭；等待审批期间保持心跳，超时由 Run/审批 TTL 控制。
+- 断开重连：前端重连时带 `afterSeq`（本 Run 最后连续处理的 `seq`，初始 0；按 runId + seq 去重，发现缺口重新拉取）；已结束运行重放后关闭；等待审批期间保持心跳，超时由 Run/审批 TTL 控制。
 
 ---
 
@@ -201,13 +203,10 @@ data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03 11
 
 ---
 
-## 6. 契约验证与后续
+## 6. 契约维护
 
-- 已通过 YAML 解析校验：`docs/openapi.yaml` 可解析；34 paths / 40 operations / 72 schemas；318 个 `$ref` 全部指向存在的 component（0 失效引用）。`operationId` 尚未统一生成（可选，实现阶段可由 Springdoc 或脚本补充；不影响契约字段评审）。
-- 实现阶段建议：Springdoc 生成运行时 OpenAPI 并在 CI 与 `docs/openapi.yaml` 做契约 diff；前端可基于本契约手写或生成 TS 类型；TypeScript 类型需与后端联调校验。
-- 待评审/后续补充点（API-01～API-05）：
-  1. **API-01**：时间格式最终统一为 `yyyy-MM-dd HH:mm:ss`（无时区）还是 ISO-8601 带时区；建议按原型展示采用前者并在 OpenAPI 修改 `format` 说明。
-  2. **API-02**：`PATCH /api/agent/sessions/{sessionId}`（重命名会话）P0 UI 未要求，暂不提供；如需后续新增。
-  3. **API-03**：工作台列表/详情对独立问题使用 `itemType=QUESTION`（无 `eventId`），前端路由按 `itemType/itemId` 拼接；如产品希望统一成 `/workbench/events/{id}` 可在前端适配。
-  4. **API-04**：Agent `POST .../runs` 是否允许传 `skillId`（UI 默认不显示 Skill 选择器，当前为可选字段由入口/服务端默认）；若完全禁止前端指定可在实现时去掉该字段。
-  5. **API-05**：登录失败错误提示/锁定阈值（技术方案建议 Redis 5 次/分钟）需在安全实现阶段固定；OpenAPI 已预留 429。
+- OpenAPI 是 HTTP 和事件字段的唯一来源。每个 operationId 唯一且稳定。按 [并行开发指南](parallel-development.md) 更新类型与测试。
+- 工作台路径、列表和详情使用 `event/question`；Agent 引用使用 `EVENT/QUESTION` 和数字 itemId，业务编号仅展示。普通聊天不反查工作台关系，答复关联看 WorkbenchReplyResult.question 和 Question.replies。独立问题不依赖父事件。
+- 审计筛选和写入共用 OpenAPI 的 AuditAction、AuditTarget，CI 与 core.api 同名枚举核对。QUESTION_RESOLVED 兼容样例。AGENT_RUN_FINISHED 通过 result 区分成功与失败。动作中文映射见 UI 设计。
+- P0 不提供重命名会话；skillId 可选，服务端校验启用状态和工具白名单。
+- **API-05**：登录失败错误提示/锁定阈值（技术方案建议 Redis 5 次/分钟）需在安全实现阶段固定；OpenAPI 已预留 429。

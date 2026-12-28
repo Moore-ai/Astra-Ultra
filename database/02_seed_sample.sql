@@ -1,17 +1,16 @@
 -- ============================================================================
 -- Astra 样例数据（由 prototype/chat-data.js、prototype/A/events.js 与原型种子状态转换生成）
--- 适用：已执行 database/01_schema.sql 的开发/测试环境
+-- 适用：已执行 Flyway 迁移的空白开发/测试库
 -- 导入方式：mysql -u root -p astra < database/02_seed_sample.sql
 -- 说明：
 --   1) 所有样例账号密码均为 Astra@2026（BCrypt 哈希）；内置管理员账号 SA01。
---   2) 30 个业务用户来自 chat-data.js + 1 个内置管理员 SA01；共 21 个账号。
+--   2) 20 个业务用户来自 chat-data.js + 1 个内置管理员 SA01；共 21 个账号。
 --   3) 种子消息 10000 条；免 FK 顺序问题，本文件在 FOREIGN_KEY_CHECKS=0 下导入。
 --   4) agent_model_config 的 api_key_encrypted 为占位符，请由服务端配置/加密后覆盖。
 --   5) 原型已剔除的数据（工单/身份切换/模拟状态等）不在此导入。
 -- ============================================================================
 
 SET NAMES utf8mb4;
-USE `astra`;
 SET FOREIGN_KEY_CHECKS = 0;
 START TRANSACTION;
 

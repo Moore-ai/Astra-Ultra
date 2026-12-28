@@ -1,6 +1,6 @@
 # Astra Backend（Maven 多模块骨架）
 
-依据 `docs/domain-model.md`、`docs/technical-design.md` 创建；当前仅搭好模块与包目录骨架，业务代码待步骤 5/7 评审后按里程碑实现。
+依据 `docs/domain-model.md`、`docs/technical-design.md` 创建；公共接口、测试、迁移和安全基线已提供。见 [并行开发指南](../docs/parallel-development.md)。
 
 ## 模块
 
@@ -18,12 +18,12 @@
 
 1. 阅读 `AGENTS.md` 与 `docs/` 下需求/领域/数据库/技术方案/OpenAPI 文档；
 2. 启动 MySQL 8 + Redis（或按 `docs/technical-design.md` 的 Docker Compose 方案）；
-3. 初始化数据库：`database/01_schema.sql`（实现阶段改为 Flyway V1）；
-4. `mvn -pl astra-app -am spring-boot:run`（需 Maven 3.9+、JDK 17）。
+3. 创建空库，设置 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD` 和 Redis 环境变量。密钥经环境注入，禁止将开发默认值用于部署。不要先执行会删除表的 01_schema.sql。
+4. 在 backend 下使用 Maven 3.9+ 和 JDK 17 运行以下命令。
 
-## 当前骨架
+```powershell
+mvn -B verify
+java -jar astra-app/target/astra-app-0.1.0-SNAPSHOT.jar
+```
 
-- 父 `pom.xml` 管理版本（Spring Boot 3.3.5、MyBatis-Plus 3.5.9、JJWT 0.12.6、Springdoc 2.6.0）；
-- 模块包结构由 `package-info.java` 标注，尚未实现 Controller/Service/Mapper；
-- `astra-app/src/main/resources/db/migration` 为 Flyway 迁移目录（待放 V1 baseline）；
-- 尚未接入 ArchUnit/单元测试/CI，按步骤 7 约束文档补充。
+首次启动 Flyway 自动建表。用 GET /actuator/health 检查，样例按 [数据库说明](../database/README.md) 导入。M0 仅放行健康检查和登录路径，JWT 及登录业务在 M1 交付。使用 Docker 时按 CI 运行 `mvn -B "-Dastra.containers=true" verify`，额外验证空库迁移、再次迁移和 seed。

@@ -32,10 +32,12 @@
 | 角色 | 负责范围 | 评审/合并职责 |
 |---|---|---|
 | 前端负责人 | `frontend/`：页面/组件/状态/REST/SSE 客户端、设计还原、前端测试 | 前端 PR 自检并互审；接口变更需与后端共同确认 OpenAPI |
-| 后端基础聊天业务 | `astra-core`（identity/chat/audit）、参与 `astra-common` | core PR 评审；对其他模块公开接口变更需通知 workbench/agent |
+| 后端基础聊天业务 | `astra-core`（identity/chat/audit）、负责 `astra-common` 和 app 安全与异常的技术方案 | core PR 评审；对其他模块公开接口变更需通知 workbench/agent |
 | 后端工作台业务 | `astra-workbench`（event/question/task/todo/query/reply） | workbench PR 评审 |
 | 后端 Agent 业务 | `astra-agent`（runtime/tool/skill/model/session/approval/web） | agent PR 评审；Tool 契约变更需同步领域模型/测试/文档 |
 | 验收与合并 | `astra-app` 装配与配置（与后端共维）、契约/E2E/安全/边界门禁、合并把关 | 每 PR 检查门禁；组织跨模块联调与发布验收 |
+
+公共文件维护人和首轮任务见 [并行开发指南](parallel-development.md)。
 
 **跨模块/公共改动规则**：
 
@@ -108,7 +110,7 @@
 - **时间/时区**：统一 `Asia/Shanghai`；数据库 `DATETIME(3)`；接口时间格式按 `api-design.md`（与步骤 5 确认一致）；不使用原型 `asOf` 时点语义。
 - **日志**：SLF4J 参数化日志；MDC 带 `requestId`（必要时 `userId`/`runId`）；禁止打印正文/密钥/token/密码；生产 INFO 级别，DEBUG 仅限开发且不得打印敏感数据；异常记录堆栈但对外只返回可读信息。
 - **核心模块专属**：
-  - `astra-core`：`ConversationQueryService`/`MessageService`/`UserQueryService`/`AuditService` 等公开接口稳定、文档化；`chat_message` 写入后的 SSE 事件在事务提交后发布；消息 code 生成规则在实现文档说明（≤32 字符，唯一）。
+  - `astra-core`：`CurrentUserProvider`/`ConversationQuery`/`MessageQuery`/`MessageCommand`/`UserDirectoryQuery`/`AuditService` 等公开接口稳定、文档化；`chat_message` 写入后的 SSE 事件在事务提交后发布；消息 code 生成规则在实现文档说明（≤32 字符，唯一）。
   - `astra-workbench`：可见性裁剪只能在服务端读模型完成（按当前用户可读消息集合过滤证据/摘要/来源）；查询不得向无权用户泄露摘要；虚构/演示逻辑禁止进入领域服务。
   - `astra-agent`：Tool Handler 只能调用 core/workbench 公开接口；写入 Tool 参数在审批确认时使用持久化 arguments 并二次校验；Run 线程池、取消、超时、重连回放必须按技术方案 §4/§5 实现；SSE 事件类型与 payload 严格遵循 `api-design.md` §3.2。
 - **禁止**：在正式代码中读取 `prototype/` 文件、复制原型 JS 规则引擎、使用 `localStorage` 作为业务数据持久化、按前端传入 `asOf`/模拟状态做判断、单机模拟身份/角色切换。
@@ -135,7 +137,7 @@
 ## 7. 数据库与迁移约束
 
 - **只允许 Flyway 变更**：正式工程 schema 由 `backend/astra-app/src/main/resources/db/migration/V{n}__{description}.sql` 管理；禁止在环境上手改表结构；每次迁移必须能在空白 MySQL 8.0.16+ 上从 V1 顺序执行成功。
-- **基线转换**：M0 将 `database/01_schema.sql` 转为 `V1__baseline.sql`（去掉 `CREATE DATABASE`、`USE`、`DROP TABLE` 等 dev 脚本语句）；后续变更新增 `V2...`；不得直接改已执行过的迁移文件（除尚未发布的开发分支基线，评审确认）。
+- **基线转换**：M0 将 `database/01_schema.sql` 转为 `V1__baseline.sql`（去掉 `CREATE DATABASE`、`USE`、`DROP TABLE` 等 dev 脚本语句）；V2 已用于发送防重，后续变更新增未使用版本；不得直接改已执行过的迁移文件（除尚未发布的开发分支基线，评审确认）。
 - **设计同步**：任何表/列/索引/约束变更必须同步更新 `docs/database-design.md`、必要时更新 `database/01_schema.sql` 与样例 SQL；文档与迁移不一致不得合并。
 - **命名/规范**：表前缀严格归模块；字段 snake_case；主键 `BIGINT UNSIGNED AUTO_INCREMENT`；业务编号列唯一（`account/code/...`）；时间 `DATETIME(3)`；字符集 `utf8mb4`；外键命名/删除行为按 `database-design.md`；新增外键/唯一键需说明业务目的。
 - **数据安全**：`password_hash` 只存 BCrypt；`api_key_encrypted` 只存 AES-256-GCM 密文；审计/日志不存完整正文、密码、Key、Prompt 原文；测试样例密码/Key 仅限开发样例，生产不得沿用。
@@ -167,7 +169,7 @@
 3. **白名单与 schema**：模型返回的 tool 必须同时满足「在 Skill.allowedTools 内」+「已注册 Tool」+「参数符合 JSON Schema」；校验失败写入 ToolCall/错误 trace 并回传模型，不执行、不抛 500；`allowedTools` 子集校验在 Skill 保存时进行。
 4. **权限与上下文**：Tool Handler 强制接收服务端 `CurrentUser` 并从数据库/服务校验可见性；禁止信任模型生成的 userId/role/actorId；`analyze_event`/`summarize_conversation` 等只返回当前用户可见数据；`draft_reply` 不发送；模型无数据库/网络/文件访问能力。
 5. **写入审批**：任何写入 Tool 必须走挂起 → `approval_required` SSE → 用户本人弹窗确认/取消 → 执行/拒绝；确认时使用持久化 `agent_tool_call.arguments` 并重新校验权限/业务规则/schema；审批 TTL（默认 10 分钟，可由配置调整）和取消必须不产生业务写入；执行结果/取消/失败全部审计并推送 `approval_decided`/`tool_result`/`error`。
-6. **Harness 可靠性**：同一会话同时仅一个活跃 Run；最大步数默认 8、总超时默认 120s；由有界线程池执行；取消/超时/断线不能留下 RUNNING 僵尸 Run；SSE 先落库 `agent_trace_event` 再推送；重连带 `afterSeq` 可完整重放；不把私有推理/敏感 Prompt 写入 trace。
+6. **Harness 可靠性**：同一会话同时仅一个活跃 Run；最大步数默认 8、累计执行预算默认 120s（审批等待独立计时）；由有界线程池执行；取消/超时/断线不能留下 RUNNING 僵尸 Run；SSE 先落库 `agent_trace_event` 再推送；重连带 `afterSeq` 可完整重放；不把私有推理/敏感 Prompt 写入 trace。
 7. **模型配置**：`agent_model_config` 单例；`api_key_encrypted` 使用 env 主密钥 AES-256-GCM 加密解密；接口只返回 `apiKeyMasked`/`hasApiKey`；连通性测试真实调用、不记录 Key；不做旧检索参数（topK/权重等）、不做全局系统 Prompt 配置页；基础 system prompt 为应用常量，场景提示词在 Skill 模板。
 8. **测试约束**：Agent 相关 PR 必须包含 Stub `LlmClient` 测试（正常文本/工具调用/审批确认/审批拒绝/超时/取消/非法工具/越权/重连回放）；CI 禁止依赖真实 LLM；真实模型仅手动联调（`.env` 配置，不入库）。
 
