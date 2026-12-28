@@ -22,7 +22,12 @@ D:\edge\design\
 │  ├─ prototype-inventory.md # 原型全部功能/规则分类清单（需求/设计/剔除/不纳入/P1）
 │  ├─ domain-model.md        # 步骤2：领域模型、状态机、模块边界、Tool 与审计
 │  ├─ ui-design.md           # 步骤3：Figma-ready UI/UX 设计规范（页面/组件/流程/交接）
-│  └─ design-tokens.json     # 步骤3：结构化设计 token
+│  ├─ design-tokens.json     # 步骤3：结构化设计 token
+│  └─ database-design.md     # 步骤4：数据库设计（表/索引/约束/样例数据口径）
+├─ database\                 # 步骤4：MySQL DDL 与样例数据
+│  ├─ 01_schema.sql          # 建库建表（MySQL 8.0.16+，24 张表）
+│  ├─ 02_seed_sample.sql     # 样例数据（聊天/事件/问题/任务/Skill 等）
+│  └─ README.md              # 导入说明
 └─ prototype\                # 冻结原型（只读参考，vanilla JS，可 file:// 离线打开）
    ├─ fusion.html / 融合版.html
    ├─ fusion-*.js / fusion-*.css
@@ -88,7 +93,7 @@ D:\edge\design\
 | 1 | 需求规格说明书 | 已完成（`docs/requirements.md` v0.1，已按确认结果更新） |
 | 2 | 领域模型与模块边界 | 已完成（`docs/domain-model.md` v0.1，待评审） |
 | 3 | 原型评审与 UI/UX 设计（Figma-ready） | 已完成（`docs/ui-design.md`、`docs/design-tokens.json`） |
-| 4 | 数据库设计（按 `domain-model.md` §7 实体与模块归属；含样例数据 SQL） | 待做 |
+| 4 | 数据库设计（按 `domain-model.md` §7 实体与模块归属；含样例数据 SQL） | 已完成（`docs/database-design.md`、`database/01_schema.sql`、`database/02_seed_sample.sql`） |
 | 5 | API 接口契约（OpenAPI，先契约后并行开发） | 待做 |
 | 6 | 技术方案（部署/安全/SSE/实时通道/测试策略） | 待做 |
 | 7 | 约束文档与验收门禁（开发前定稿） | 待做 |
