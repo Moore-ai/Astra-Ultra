@@ -1,21 +1,36 @@
-<template>
-  <main class="astra-placeholder">
-    <h1>Astra</h1>
-    <p>前端骨架已就绪：按 docs/ui-design.md 与 docs/openapi.yaml 实现页面与接口。</p>
-  </main>
-</template>
+<script setup lang="ts">
+import { useRoute, useRouter } from 'vue-router'
+import { useAuth } from './stores/auth'
+import AppShell from './components/AppShell.vue'
+import AppIcon from './components/AppIcon.vue'
 
-<script setup lang="ts"></script>
-
-<style scoped>
-.astra-placeholder {
-  min-height: 100vh;
-  display: grid;
-  place-content: center;
-  gap: 8px;
-  font-family: system-ui, -apple-system, 'Microsoft YaHei', sans-serif;
-  color: var(--color-ink);
-  background: var(--color-bg);
-  text-align: center;
+const auth = useAuth()
+const router = useRouter()
+const route = useRoute()
+function retry() {
+  router.replace({ path: route.path, query: route.query, hash: route.hash, force: true })
 }
-</style>
+function logout() {
+  auth.signOut()
+  router.replace({ name: 'login', query: { reason: 'logout' } })
+}
+</script>
+
+<template>
+  <main v-if="auth.restoring" class="center-state startup" role="status">
+    <AppIcon name="spark" class="brand-mark" /><span class="spinner" /> 正在加载…
+  </main>
+  <main v-else-if="auth.unavailable" class="center-state" role="alert">
+    <AppIcon name="alert" class="state-icon" />
+    <h1>页面加载失败</h1>
+    <p>无法获取账号信息，请重试。</p>
+    <div class="actions">
+      <button class="primary" @click="retry">重试</button>
+      <button class="secondary" @click="logout">退出登录</button>
+    </div>
+  </main>
+  <AppShell v-else-if="auth.user && route.name !== 'login'" :user="auth.user" @logout="logout">
+    <RouterView @logout="logout" />
+  </AppShell>
+  <RouterView v-else-if="route.name === 'login' || route.name === 'missing'" />
+</template>
