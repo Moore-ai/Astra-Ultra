@@ -84,8 +84,8 @@
 
 ## 4. Git 与协作流程
 
-1. **主分支保护**：`main` 只接受 PR/MR 合并，禁止直接 push；每个 PR 至少 1 名非作者评审（跨模块/公共改动 2 名：相关 owner + 验收角色）。
-2. **分支命名与归属**：四个长期模块开发分支 `dev/frontend`、`dev/core`、`dev/workbench`、`dev/agent`（已创建）；功能模块 agent 只能在自己的 `dev/<module>` 分支开发/提交，PR 固定 `dev/<module> → main`，禁止直接改 `main` 或其他模块分支。经验收负责人同意的短期子分支用 `feat/<module>-<简述>` / `fix/<module>-<简述>`，只能合回对应 `dev/<module>`。验收负责人非合并改动使用 `chore/acceptance-<简述>` 分支并走 PR；用户指令的文档/临时任务按用户指定分支。
+1. **主分支保护**：`main` 只接受 PR/MR 合并，禁止直接 push（用户明确要求验收负责人直接维护 `main` 时除外，需记录原因）；每个 PR 至少 1 名非作者评审（跨模块/公共改动 2 名：相关 owner + 验收角色）。
+2. **分支命名与归属**：四个长期模块开发分支 `dev/frontend`、`dev/core`、`dev/workbench`、`dev/agent`（已创建）；功能模块 agent 只能在自己的 `dev/<module>` 分支开发/提交，PR 固定 `dev/<module> → main`，禁止直接改 `main` 或其他模块分支。经验收负责人同意的短期子分支用 `feat/<module>-<简述>` / `fix/<module>-<简述>`，必须从对应 `dev/<module>` 切出、只能合回对应 `dev/<module>`，不得直接向 `main` 提 PR。验收负责人非合并改动使用 `chore/acceptance-<简述>` 分支并走 PR；用户指令的文档/临时任务按用户指定分支。
 3. **提交信息**：采用 Conventional Commits，例如 `feat(core): message send idempotency`、`fix(workbench): reply marks question replied`、`docs(api): ...`、`test(agent): approval timeout`；一次提交聚焦一个主题，避免把格式化与业务改动混在一起。
 4. **PR 描述必须包含**：变更目的、关联 `FR-*/BR-*/UC-*`/Issue、涉及模块、变更文件/迁移/契约、验证命令与结果（含失败说明）、风险/回滚、截图（前端改动）。
 5. **原型只读**：PR 不得包含 `prototype/**` 变更；不得从 `prototype/` 复制 JS/CSS/HTML 到正式代码。

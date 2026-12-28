@@ -16,7 +16,7 @@
 4. **不清楚或发现冲突时停下询问**：需求/文档矛盾、边界不清、需要新增依赖、需要改动其他模块或契约、缺少密钥/环境、门禁无法通过——先向用户确认，不要自行选择或跳过。
 5. **GitHub / MCP 协作**：涉及 GitHub MCP、分支/PR、Issue、合入或管理 `main` 时，必须遵守 `docs/github-mcp-workflow.md`：
    - 需要 GitHub MCP 但当前不可用/鉴权失败时，先向用户说明并请其配置；**不要把 API Key/token 写入仓库、文档、日志或 git remote URL**；
-   - **固定模块分支**：`frontend → dev/frontend`、`astra-core → dev/core`、`astra-workbench → dev/workbench`、`astra-agent → dev/agent`（已创建）。功能模块 agent **只能在本人负责的 `dev/<module>` 分支开发/提交**，先同步最新 `main`；通过 PR `dev/<module> → main` 提交；**不得自行合并 PR，不得直接改 `main` 或其他模块分支**；
+   - **固定模块分支**：`frontend → dev/frontend`、`astra-core → dev/core`、`astra-workbench → dev/workbench`、`astra-agent → dev/agent`（已创建）。功能模块 agent **只能在本人负责的 `dev/<module>` 分支开发/提交**，先同步最新 `main`；通过 PR `dev/<module> → main` 提交；**不得自行合并 PR，不得直接改 `main` 或其他模块分支**；经同意的短期分支 `feat/<module>-*` / `fix/<module>-*` 必须从本人 `dev/<module>` 切出并只能合回 `dev/<module>`，不得直接向 `main` 提 PR；
    - 需要修改其他模块/公共模块或新增/变更需求时，**不要先写代码**，通过 GitHub MCP 提交 `[CR]` 变更请求 Issue；由验收/合并负责人评估（驳回或纳入下一轮迭代，紧急情况由用户裁决）；验收接受后按 `[ITER n][<module>]` 迭代任务 Issue（模板 `.github/ISSUE_TEMPLATE/iteration_task.md`）派发；
    - 验收/合并负责人主动检查并评审 PR/Issue/CI、处理合并与冲突、维护 `main` 健康，并按门禁把关；其自身非合并改动走 `chore/acceptance-*` 分支 PR；
    - 当前无模块负责人独立 GitHub 账号映射（统一共享账号 `zxyzsszws`），暂不依赖 `assignees`/`@` 自动通知或唤醒模块 agent：用 Issue 标签（`iteration-task` / `iteration:n` / `module:*`）+ 用户转发/模块 agent 轮询查询领取；**不使用 GitHub Copilot coding agent**。

@@ -4,7 +4,7 @@
 
 ## 变更内容
 - 负责模块：
-- 来源分支（必须是 `dev/<module>` 或经同意的 `feat/<module>-*`）：
+- 来源分支（模块开发必须由 `dev/<module>` 发起；短期 `feat/fix/<module>-*` 须先合回 `dev/<module>`；验收自身改动为 `chore/acceptance-*`）：
 - 改动摘要：
 - 影响文件/模块：
 
