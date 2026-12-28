@@ -274,14 +274,14 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
     post:
       tags: [Chat]
-      summary: 发送消息（支持引用、@、绑定问题答复；幂等）
+      summary: 发送消息（普通聊天；支持引用、@；幂等）
+      description: >
+        core 的普通聊天消息接口，不接收 questionId、不访问工作台问题表、不改变问题状态。
+        若要发送绑定问题单的答复并推进问题状态为 REPLIED，请调用 POST /api/workbench/replies
+        （由 workbench 编排 core 发消息 + 写入问题答复 + 更新问题状态）。
       parameters:
         - $ref: '#/components/parameters/conversationId'
-        - name: X-Idempotency-Key
-          in: header
-          required: false
-          description: 客户端可选幂等键；服务端同时按 BR-13 计算去重
-          schema: {type: string, maxLength: 128}
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -408,7 +408,10 @@ paths:
   /api/workbench/replies:
     post:
       tags: [Workbench]
-      summary: 工作台回复（真实发送消息；绑定问题即置为已回复）
+      summary: 工作台回复（真实发送消息；绑定问题即置为已回复；幂等）
+      description: 受 BR-13 幂等保护；同一发送人/目标会话/引用/正文在时间窗内重复提交返回已有消息与问题状态，不重复写库/改状态/审计。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -999,6 +1002,12 @@ components:
       name: pageSize
       in: query
       schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    IdempotencyKey:
+      name: X-Idempotency-Key
+      in: header
+      required: false
+      description: 客户端可选幂等键；服务端同时按 BR-13 计算去重（发送人+目标会话+引用+正文+时间窗）
+      schema: {type: string, maxLength: 128}
     userId:
       name: userId
       in: path
@@ -1297,6 +1306,7 @@ components:
           items: {$ref: '#/components/schemas/Message'}
     SendMessageRequest:
       type: object
+      description: 普通聊天消息请求；不包含 questionId。绑定问题的答复请使用 POST /api/workbench/replies。
       required: [content]
       properties:
         content: {type: string, minLength: 1, maxLength: 2000}
@@ -1304,17 +1314,11 @@ components:
         mentionedUserIds:
           type: array
           items: {type: integer, format: int64}
-        questionId:
-          type: integer
-          format: int64
-          nullable: true
-          description: 绑定问题单答复时传入；发送后问题状态置为 REPLIED（BR-14）
     SendMessageResult:
       type: object
       required: [message]
       properties:
         message: {$ref: '#/components/schemas/Message'}
-        question: {$ref: '#/components/schemas/QuestionRef'}
     QuestionRef:
       type: object
       required: [id, code, title, status]
@@ -1729,8 +1733,9 @@ components:
         actorId: {type: integer, format: int64, nullable: true}
         actorName: {type: string, nullable: true}
         actionType: {type: string}
-        targetType: {type: string, nullable: true}
-        targetId: {type: string, nullable: true}
+        targetType: {type: string, nullable: true, description: 目标类型，如 USER / CONVERSATION / MESSAGE / QUESTION / TASK / SKILL / MODEL_CONFIG 等}
+        targetId: {type: integer, format: int64, nullable: true, description: 目标内部主键 id（多态引用，不建外键；无目标时为空）}
+        targetCode: {type: string, nullable: true, description: 目标业务编号/名称（如 U011、Q-101、MA000001、TASK-001、SK-1、default）}
         summary: {type: string}
         result: {type: string, enum: [SUCCESS, FAILED, DENIED]}
         requestId: {type: string, nullable: true}

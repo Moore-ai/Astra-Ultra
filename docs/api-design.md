@@ -51,7 +51,7 @@
 - 发送消息：`POST /api/conversations/{conversationId}/messages` 与 `POST /api/workbench/replies` 受 BR-13 幂等保护（发送人+会话+引用+正文+时间窗）；可带 `X-Idempotency-Key`。重复请求返回同一 `message.id`，不重复落库/不重复推进问题状态。
 - 审批：`confirm`/`reject` 仅 Run 所属用户可调用；重复调用幂等返回已处理结果；已过期/已取消返回 `409` 或幂等结果（不重复执行写入）。
 - Agent Run：同一会话同时最多一个 `RUNNING/WAITING_APPROVAL`，违反返回 `409 AGENT_RUN_ACTIVE`。
-- 问题答复：`POST .../messages` 或 `/api/workbench/replies` 带 `questionId` 时，服务端事务内发送消息 + 写 `wb_question_reply` + 问题状态置 `REPLIED`；普通消息不得传 `questionId` 来改变问题状态。
+- 问题答复：只能通过 `POST /api/workbench/replies`（可带 `questionId`）完成：由 workbench 编排，在同一事务内调用 core 发送普通消息 + 写 `wb_question_reply` + 将问题状态置 `REPLIED`；`POST /api/conversations/{conversationId}/messages` 是 core 的普通聊天接口，不接收 `questionId`、不访问工作台表、不改变问题状态。
 
 ---
 
@@ -67,7 +67,7 @@
 | `GET /api/auth/me` | 当前登录用户信息 | FR-AUTH-04、AUTH-02 |
 | `POST /api/auth/logout` | 退出（前端清 token；服务端记审计） | FR-AUTH-02 |
 
-### 2.2 Directory（5）
+### 2.2 Directory（4）
 
 | 方法与路径 | 说明 | 需求 |
 |---|---|---|
@@ -75,16 +75,16 @@
 | `GET /api/directory/users` | 人员列表/搜索（q、departmentId、分页） | FR-DIR-01/03 |
 | `GET /api/directory/users/{userId}` | 资料卡（含共同可见群聊） | FR-DIR-04 |
 | `GET /api/directory/groups` | 当前可读群聊（搜索/分页） | FR-DIR-02 |
-| `POST /api/conversations/direct` | 获取或创建与指定用户单聊（通讯录/资料卡「发消息」） | FR-DIR-05、FR-MSG |
 
-### 2.3 Chat（6，含 SSE）
+### 2.3 Chat（7，含 SSE）
 
 | 方法与路径 | 说明 | 需求 |
 |---|---|---|
 | `GET /api/conversations` | 我的会话列表（filter=all/group/dm/at、q、分页） | FR-MSG-01/02/09 |
+| `POST /api/conversations/direct` | 获取或创建与指定用户单聊（通讯录/资料卡「发消息」入口调用） | FR-DIR-05、FR-MSG |
 | `GET /api/conversations/{conversationId}` | 会话信息（成员、可见消息数、可选相关事项） | FR-MSG-06 |
 | `GET /api/conversations/{conversationId}/messages` | 会话消息游标分页 | FR-MSG-03 |
-| `POST /api/conversations/{conversationId}/messages` | 发送消息（正文、引用、@、可选 questionId；幂等） | FR-MSG-04/05/10/11 |
+| `POST /api/conversations/{conversationId}/messages` | 发送普通聊天消息（正文、引用、@；不含 questionId、不改问题状态；幂等） | FR-MSG-04/05/11 |
 | `GET /api/messages/{messageId}` | 可见消息及前后上下文（来源消息查看/定位） | FR-MSG-07、FR-WB-08 |
 | `GET /api/chat/stream` | 聊天 SSE 通知（`message.created` 等） | 实时通道（技术方案 §5） |
 
@@ -182,7 +182,7 @@ data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03 11
 | 会话/消息读取 | 仅 `ACTIVE` 且为会话成员的当前用户；非成员统一 403/404（不返回是否存在） |
 | 消息发送 | 成员 + 账号 `ACTIVE`；引用消息同会话；被 @ 用户为活跃成员；正文 1~2000 字 |
 | 工作台列表/详情 | 仅业务用户（非 ADMIN）；事件/证据/问题/任务按当前用户可读消息裁剪；未可见返回 404；`mine/other/all` 按 related 字段与可见集合过滤 |
-| 工作台回复 | 目标会话必须为当前用户可写的已有会话（不自动建群）；`citedMessageIds` 必须属于目标会话且可读；`questionId` 必须可见且属于该事件/当前用户可见；发送成功问题置 `REPLIED` |
+| 工作台回复（`POST /api/workbench/replies`） | 目标会话必须为当前用户可写的已有会话（不自动建群）；`citedMessageIds` 必须属于目标会话且可读；`questionId` 必须可见且属于该事件/当前用户可见；发送成功问题置 `REPLIED`；这是唯一能绑定问题并推进问题状态的接口（core 发消息接口无 `questionId`） |
 | 个人待办 | 仅任务负责人本人且任务未完成；仅本人可见/可改；不改变任务状态 |
 | Agent 业务接口 | 仅业务角色（非 ADMIN）；会话/运行/审批仅本人可访问；Tool 实际执行受服务端权限约束；写入 Tool 必须审批 |
 | 管理接口 | 仅 ADMIN；管理员不能读业务消息正文/代发；用户/技能/模型/审计操作均写审计 |
@@ -197,7 +197,7 @@ data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03 11
 - `WorkbenchEventSummary/WorkbenchDetail` 不作为表存储，由 `wb_*` + 可读消息聚合计算；`EventEvidence/Question/QuestionReply/Task/PersonalTodo` 字段对应 `wb_event_evidence/wb_question_thread/wb_question_reply/wb_task/wb_personal_todo`。
 - `AgentSession/Message/RunDetail/TraceEvent` ↔ `agent_session/agent_message/agent_run/agent_trace_event/agent_tool_call/agent_tool_approval`；`AgentTraceEvent.seq` 对应 `agent_trace_event.seq`。
 - `Skill/ModelConfigView` ↔ `agent_skill/agent_model_config`；`Skill.allowedTools` 限制在 5 个 P0 Tool；`ModelConfigView` 永不包含 `apiKey` 明文。
-- `AuditLogItem` ↔ `audit_log`（`detail` 为脱敏 JSON）。
+- `AuditLogItem` ↔ `audit_log`（`detail` 为脱敏 JSON）；`targetType` 为 `USER/CONVERSATION/MESSAGE/QUESTION/TASK/SKILL/MODEL_CONFIG` 等类型，`targetId` 为**内部数字主键**（`BIGINT`，可空、多态不建外键），`targetCode` 为**业务编号/名称**（如 `U011`、`Q-101`、`MA000001`、`TASK-001`、`SK-1`、`default`；两者都无目标时可为空/空串）。
 
 ---
 

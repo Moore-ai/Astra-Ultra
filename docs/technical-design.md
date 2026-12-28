@@ -144,7 +144,7 @@ frontend/src/
 
 - MyBatis-Plus：Entity 与表一一对应，Mapper 只在本模块使用；复杂查询（工作台列表/详情聚合、审计筛选、看板 P1）用 XML 或 Wrapper，但**不跨模块 join 对方表**；需要跨模块数据通过公开服务获取后在内存组合（P0 数据量小）或在本模块内维护必要冗余；如确有性能需要，经评审增加只读视图/查询服务。
 - 事务：`@Transactional(rollbackFor = Exception.class)` 放在应用服务；跨模块协作事务放在发起用例模块（如 `ReplyAppService` 在 workbench，调用 core 的 `MessageService.send`，同一数据源同一事务）。领域事件（Spring `ApplicationEventPublisher`）仅用于事务提交后的通知（SSE 推送/审计异步可选），核心一致性仍依赖同步事务。
-- Flyway：`database/01_schema.sql` 作为 `V1__baseline.sql` 迁入 `astra-app/src/main/resources/db/migration`；后续变更使用 `V2__...`；样例 `02_seed_sample.sql` 不进入生产迁移（开发环境可手动导入或作为 `db/dev` profile 的初始化脚本）。
+- Flyway：`database/01_schema.sql` 作为 `V1__baseline.sql` 迁入 `backend/astra-app/src/main/resources/db/migration`；后续变更使用 `V2__...`；样例 `02_seed_sample.sql` 不进入生产迁移（开发环境可手动导入或作为 `db/dev` profile 的初始化脚本）。
 - 乐观并发：`agent_tool_call` / `agent_run` 状态变更使用条件更新（`UPDATE ... WHERE id=? AND status=?`）影响行数判断，防并发重复执行/重复审批；审批确认接口幂等返回已处理结果。
 
 ### 3.3 登录与会话认证

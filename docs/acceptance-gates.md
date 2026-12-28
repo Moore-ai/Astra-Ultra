@@ -44,7 +44,7 @@
 **必须满足（退出条件）**：
 
 - **后端**
-  - [ ] `astra-app/src/main/resources/db/migration/V1__baseline.sql` 可从空库 Flyway 执行成功（不含 CREATE DATABASE/USE/DROP），与 `database-design.md` 一致；
+  - [ ] `backend/astra-app/src/main/resources/db/migration/V1__baseline.sql` 可从空库 Flyway 执行成功（不含 CREATE DATABASE/USE/DROP），与 `database-design.md` 一致；
   - [ ] `database/02_seed_sample.sql` 可在迁移后导入成功（重复导入按预期处理/明确失败行为），实际 MySQL 8 验证记录；
   - [ ] `astra-common` 统一响应/错误码/`CurrentUser`/全局异常处理落地；`astra-app` SecurityFilterChain 空基线启动成功（`/actuator/health` 200）；
   - [ ] ArchUnit 基础测试加入 `mvn verify`；
@@ -272,7 +272,7 @@
 - 步骤 1～7 文档均已完成；**G0 待团队评审/签字**（评审时重点确认：技术方案 TD-01～TD-10、OpenAPI API-01～API-05、领域模型 D-01～D-10、UI 设计 A-01～A-10）。
 - 已有验证基线：`backend` `mvn -B -DskipTests package` 通过；`frontend` `npm install && npm run build` 通过；OpenAPI YAML/refs 校验通过；SQL 表/列/FK/INSERT 结构校验通过（真实 MySQL 导入待 G1 执行）。
 - **进入 M0 前必须补齐**（对应 G1）：
-  1. 将 `database/01_schema.sql` 转为 Flyway `V1__baseline.sql`（去掉 CREATE DATABASE/USE/DROP）并在真实 MySQL 8 验证迁移 + seed 导入；
+  1. 将 `database/01_schema.sql` 转为 `backend/astra-app/src/main/resources/db/migration/V1__baseline.sql`（去掉 CREATE DATABASE/USE/DROP）并在真实 MySQL 8 验证迁移 + seed 导入；
   2. 后端落地 `astra-common` 统一响应/错误码/`CurrentUser`、`astra-app` 安全/异常基线、ArchUnit 测试与首个单测/集成测试；
   3. 前端配置 ESLint/Prettier（按需）、tokens 完整映射、路由/外壳/登录占位、Vitest 配置与首个测试；
   4. 配置 Playwright E2E 骨架、OpenAPI 契约校验脚本、Docker Compose + Dockerfile + `.env.example`；

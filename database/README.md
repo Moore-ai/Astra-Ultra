@@ -37,7 +37,7 @@ Get-Content database\02_seed_sample.sql -Raw -Encoding UTF8 | mysql -u root -p a
 
 ## 注意事项
 
-1. `prototype/` 是只读参考，本目录 SQL 是转换产物；如后续调整表结构，请新增 `database/migrations/V00x__*.sql`，不要回改原型。
+1. `prototype/` 是只读参考，本目录 SQL 是设计基线与样例转换产物；正式 Flyway 迁移脚本统一放在 `backend/astra-app/src/main/resources/db/migration/`（`V{n}__{description}.sql`），后续调整表结构请新增迁移文件并同步更新 `docs/database-design.md` 与本目录基线/样例，不要回改原型。
 2. 样例数据剔除原型已确认不用的功能/模拟数据（工单、跨部门授权、身份切换、模拟状态等）。
 3. 样例问题答复中无 `mid` 的 8 条模拟回复不伪造消息，仅保留问题单与状态（详见 `docs/database-design.md` §7.2）。
 4. 本机如没有 MySQL，可用 Docker 临时验证（需 Docker daemon 运行）：

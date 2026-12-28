@@ -167,8 +167,9 @@ CREATE TABLE `audit_log` (
   `occurred_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '发生时间',
   `actor_id` BIGINT UNSIGNED NULL COMMENT '操作人用户 id；系统操作为 NULL',
   `action_type` VARCHAR(64) NOT NULL COMMENT '动作类型，如 AUTH_LOGIN_FAILED / MESSAGE_SENT / AGENT_TOOL_APPROVED',
-  `target_type` VARCHAR(32) NULL COMMENT '目标类型，如 USER / MESSAGE / QUESTION / TASK / SKILL',
-  `target_id` VARCHAR(64) NULL COMMENT '目标业务编号或 id',
+  `target_type` VARCHAR(32) NULL COMMENT '目标类型，如 USER / CONVERSATION / MESSAGE / QUESTION / TASK / SKILL / MODEL_CONFIG',
+  `target_id` BIGINT UNSIGNED NULL COMMENT '目标内部数字主键 id（多态引用，不建外键）',
+  `target_code` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '目标业务编号/名称（如 U011/Q-101/MA000001/TASK-001/SK-1/default）',
   `summary` VARCHAR(500) NOT NULL DEFAULT '' COMMENT '脱敏摘要（不含完整消息正文/密钥/Prompt）',
   `result` ENUM('SUCCESS','FAILED','DENIED') NOT NULL DEFAULT 'SUCCESS' COMMENT '结果',
   `request_id` VARCHAR(64) NULL COMMENT '请求追踪 id / traceId / runId',
@@ -180,6 +181,7 @@ CREATE TABLE `audit_log` (
   KEY `idx_audit_action_time` (`action_type`, `occurred_at`),
   KEY `idx_audit_request` (`request_id`),
   KEY `idx_audit_target` (`target_type`, `target_id`),
+  KEY `idx_audit_target_code` (`target_type`, `target_code`),
   CONSTRAINT `fk_audit_actor` FOREIGN KEY (`actor_id`) REFERENCES `iam_user` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='审计日志（astra-core；只追加，不提供修改/删除）';
 
@@ -317,7 +319,7 @@ CREATE TABLE `wb_personal_todo` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
   `user_id` BIGINT UNSIGNED NOT NULL COMMENT '所属用户（仅本人可见）',
   `task_id` BIGINT UNSIGNED NOT NULL COMMENT '关联任务',
-  `todo_text` VARCHAR(200) NOT NULL COMMENT '待办事项（UI 限制 ≤80 字）',
+  `todo_text` VARCHAR(80) NOT NULL COMMENT '待办事项（接口/UI 限制 ≤80 字，与 OpenAPI maxLength=80 一致）',
   `due_date` DATE NULL COMMENT '期限日期 YYYY-MM-DD，可空',
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),

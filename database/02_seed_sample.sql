@@ -11630,12 +11630,12 @@ INSERT INTO `agent_skill` (`id`, `name`, `description`, `prompt_template`, `allo
 INSERT INTO `agent_model_config` (`id`, `config_key`, `base_url`, `model`, `api_key_encrypted`, `temperature`, `max_tokens`, `timeout_seconds`, `updated_by`) VALUES
 (1, 'default', 'https://api.deepseek.com/v1', 'deepseek-v4-pro', 'ENCRYPTED_PLACEHOLDER_PLEASE_REPLACE_WITH_REAL_CIPHERTEXT', 0.3, 2048, 55, 21);
 
-INSERT INTO `audit_log` (`id`, `occurred_at`, `actor_id`, `action_type`, `target_type`, `target_id`, `summary`, `result`, `request_id`, `detail`) VALUES
-(1, '2026-12-22 10:00:00', 8, 'QUESTION_RESOLVED', 'QUESTION', 'Q-102', 'Q-102 两所高校晚高峰复测通过', 'SUCCESS', NULL, NULL),
-(2, '2026-12-21 16:20:00', 6, 'QUESTION_RESOLVED', 'QUESTION', 'Q-108', 'Q-108 滨江小区掉线已复位', 'SUCCESS', NULL, NULL),
-(3, '2026-12-20 09:30:00', 10, 'QUESTION_RESOLVED', 'QUESTION', 'Q-107', 'Q-107 光缆割接完成', 'SUCCESS', NULL, NULL),
-(4, '2026-12-19 11:05:00', 17, 'QUESTION_RESOLVED', 'QUESTION', 'Q-106', 'Q-106 政企专线开通进度已确认', 'SUCCESS', NULL, NULL),
-(5, '2026-12-18 09:40:00', 8, 'QUESTION_REPLIED', 'QUESTION', 'Q-105', 'Q-105 监控日报口径：先比对截止时刻', 'SUCCESS', NULL, NULL);
+INSERT INTO `audit_log` (`id`, `occurred_at`, `actor_id`, `action_type`, `target_type`, `target_id`, `target_code`, `summary`, `result`, `request_id`, `detail`) VALUES
+(1, '2026-12-22 10:00:00', 8, 'QUESTION_RESOLVED', 'QUESTION', 21, 'Q-102', 'Q-102 两所高校晚高峰复测通过', 'SUCCESS', NULL, NULL),
+(2, '2026-12-21 16:20:00', 6, 'QUESTION_RESOLVED', 'QUESTION', 27, 'Q-108', 'Q-108 滨江小区掉线已复位', 'SUCCESS', NULL, NULL),
+(3, '2026-12-20 09:30:00', 10, 'QUESTION_RESOLVED', 'QUESTION', 26, 'Q-107', 'Q-107 光缆割接完成', 'SUCCESS', NULL, NULL),
+(4, '2026-12-19 11:05:00', 17, 'QUESTION_RESOLVED', 'QUESTION', 25, 'Q-106', 'Q-106 政企专线开通进度已确认', 'SUCCESS', NULL, NULL),
+(5, '2026-12-18 09:40:00', 8, 'QUESTION_REPLIED', 'QUESTION', 24, 'Q-105', 'Q-105 监控日报口径：先比对截止时刻', 'SUCCESS', NULL, NULL);
 
 COMMIT;
 SET FOREIGN_KEY_CHECKS = 1;

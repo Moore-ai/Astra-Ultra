@@ -122,8 +122,9 @@ audit_log.actor_id ──> iam_user.id（可空=系统/登录失败等）
 - 只保存哈希，不保存第二次明文正文。
 
 #### `audit_log`
-- 关键列：`occurred_at`、`actor_id`（可空，系统/登录失败等）、`action_type`（如 `AUTH_LOGIN_FAILED`、`ACCOUNT_DISABLED`、`MESSAGE_SENT`、`WORKBENCH_REPLY_SENT`、`QUESTION_CREATED`、`TASK_CREATED`、`SKILL_UPDATED`、`MODEL_CONFIG_UPDATED`、`AGENT_TOOL_APPROVED/REJECTED` 等）、`target_type`、`target_id`、`summary`、`result`（`SUCCESS/FAILED/DENIED`）、`request_id`（请求/trace/run id）、`detail`（JSON，脱敏）。
-- 索引：`occurred_at`、`(actor_id,occurred_at)`、`(action_type,occurred_at)`、`request_id`、`(target_type,target_id)` 支持管理员筛选分页（时间/操作人/类型/关键词）。
+- 关键列：`occurred_at`、`actor_id`（可空，系统/登录失败等）、`action_type`（如 `AUTH_LOGIN_FAILED`、`ACCOUNT_DISABLED`、`MESSAGE_SENT`、`WORKBENCH_REPLY_SENT`、`QUESTION_CREATED`、`TASK_CREATED`、`SKILL_UPDATED`、`MODEL_CONFIG_UPDATED`、`AGENT_TOOL_APPROVED/REJECTED` 等）、`target_type`（目标类型：`USER/CONVERSATION/MESSAGE/QUESTION/TASK/SKILL/MODEL_CONFIG` 等）、`target_id`（**内部数字主键 `BIGINT`**，可空；多态引用不建外键）、`target_code`（**业务编号/名称**字符串，如 `U011`、`Q-101`、`MA000001`、`TASK-001`、`SK-1`、`default`；无目标时为空串）、`summary`、`result`（`SUCCESS/FAILED/DENIED`）、`request_id`（请求/trace/run id）、`detail`（JSON，脱敏）。
+  - 约定：`target_id` 永远存内部数字主键（如问题内部 id `21`），`target_code` 永远存业务编号/名称（如 `Q-101`）；禁止把 `Q-101` 等业务编号写入 `target_id`，也不要把数字主键当 `target_code`；若目标为系统级/无单一对象可两者留空（`target_id=NULL, target_code=''`）。
+- 索引：`occurred_at`、`(actor_id,occurred_at)`、`(action_type,occurred_at)`、`request_id`、`(target_type,target_id)`、`(target_type,target_code)` 支持管理员筛选分页（时间/操作人/类型/关键词）。
 - 只追加、无 `updated_at`/删除接口；应用层不提供 UPDATE/DELETE。样例审计 5 条来自原型 `seedAudit`，动作映射为 `QUESTION_RESOLVED / QUESTION_REPLIED`。
 
 ### 3.2 `astra-workbench`
@@ -162,7 +163,7 @@ audit_log.actor_id ──> iam_user.id（可空=系统/登录失败等）
 - `task_id`、`message_id`、`sort_order`；唯一键 `(task_id,message_id)`；来源取原型的 `origin` + 有效 `dueMid`（排除 `*`）+ `doneMid` + `ackMid`。
 
 #### `wb_personal_todo`
-- 关键列：`user_id`、`task_id`、`todo_text`（VARCHAR 200，UI 限 80 字）、`due_date`（DATE，可空）。
+- 关键列：`user_id`、`task_id`、`todo_text`（VARCHAR 80，与接口/UI 限制 ≤80 字一致）、`due_date`（DATE，可空）。
 - 唯一键 `(user_id,task_id)`：每人每任务一条；只影响本人视图，不修改任务状态/负责人。
 - 应用校验：仅当任务 `owner_id=当前用户` 且未完成时可加入；`user_id` 只能取当前登录用户。
 
@@ -280,7 +281,7 @@ audit_log.actor_id ──> iam_user.id（可空=系统/登录失败等）
 | seedThreads（`Q-101`~`Q-114`） | `wb_question_thread` / `_source_message` / `_reply` | 14 | 保留事件/标题/问题/提问人/处理人/状态/kind/topic/dept/resolvedAt/verify；来源 anchors 与回复 mids 写入关联；原型 `replies` 中 `mid` 存在于消息表时才写 `wb_question_reply` |
 | `A/events.js` tasks | `wb_task` / `_source_message` | 27 / 38 | `doneMid` 有效 → `COMPLETED`；有 owner → `ASSIGNED`；否则 `UNCONFIRMED`；`due/dueMid/doneMid/ackMid/origin` 映射来源消息 |
 | 原型 `seedSkills` | `agent_skill` | 3 | Prompt 模板取 `tpl`；`allowed_tools` 按 P0 5 个 Tool 重新映射（SK-1: analyze_event+summarize_conversation；SK-2: analyze_event+draft_reply；SK-3: analyze_event+summarize_conversation）；`status` 映射 `enabled` |
-| 原型 `seedAudit` | `audit_log` | 5 | 动作映射 `QUESTION_RESOLVED / QUESTION_REPLIED`，提取 `Q-xxx` 为 `target_id` |
+| 原型 `seedAudit` | `audit_log` | 5 | 动作映射 `QUESTION_RESOLVED / QUESTION_REPLIED`；`Q-xxx` 写入 `target_code`，并映射问题内部 id 写入 `target_id`（如 `Q-102` → `target_id=21, target_code='Q-102'`） |
 | 新增配置 | `agent_model_config` | 1 | `config_key=default`，DeepSeek 兼容地址/模型名；`api_key_encrypted` 为占位字符串，需服务端加密后覆盖 |
 
 **空表**：`chat_message_dedupe`、`wb_personal_todo`、`agent_session`、`agent_message`、`agent_run`、`agent_trace_event`、`agent_tool_call`、`agent_tool_approval`（运行时生成，无需种子）。
@@ -318,7 +319,7 @@ mysql -u root -p astra < database/02_seed_sample.sql
 - **P1 个人 Skill**：在 `agent_skill` 增加 `owner_id / scope / scope_department_id / review_status / version / usage_count / last_used_at` 等字段（或迁移到独立表），新增审核记录；
 - **P1 工作回顾/看板**：如需报告快照，新增 `wb_review_report`、`wb_review_note` 等只读聚合/快照表；看板优先基于现有表实时查询，必要时再建汇总表；
 - **P1 消息增强**：附件/已读等如需，另增 `chat_message_attachment`、`chat_read_receipt`，不得在 P0 表硬塞模拟字段；
-- **变更管理**：后续数据库变更使用增量 SQL 迁移脚本（`database/migrations/V00x__*.sql`），不直接改已发布 DDL；表归属/前缀规则遵循 `AGENTS.md` 与 `docs/domain-model.md`。
+- **变更管理**：正式 Flyway 迁移脚本统一放在 `backend/astra-app/src/main/resources/db/migration/`（`V{n}__{description}.sql`，如 `V1__baseline.sql`、`V2__xxx.sql`；由 `application.yml` 的 `classpath:db/migration` 加载）。`database/01_schema.sql` 与 `database/02_seed_sample.sql` 是设计基线/样例参考，不直接作为运行时迁移目录；不直接改已发布 DDL，表归属/前缀规则遵循 `AGENTS.md` 与 `docs/domain-model.md`。
 
 ---
 

@@ -155,7 +155,7 @@
 | `Event`（聚合根） | id、code（业务编号如 `YS-1102`/`RW-1130`）、title、state（可选展示状态）、createdAt、updatedAt | 事件是协同容器；进展摘要/下一步/责任人由读模型基于可见证据、问题、任务计算或取导入快照；不向无权用户泄露 |
 | `EventEvidence` | id、eventId、messageId、summary、stage/kind、use（`NORMAL`/`CONTEXT_ONLY`）、sortOrder | 关联可见消息作为证据；只返回当前用户可读会话中的证据；`CONTEXT_ONLY` 仅作背景，不算进展/不可引用（按原型口径） |
 | `QuestionThread`（聚合根） | id、code（`Q-xxx`）、eventId（可空）、title、questionText、askedBy、askedAt、sourceConversationId、anchorMessageId、assigneeId（可空）、status、kind、topic、department（快照/可空）、resolvedAt、verifySummary、createdAt、updatedAt | 问题可挂事件或独立；`sourceMessageIds` 来源关系；状态见 §4.2 |
-| `QuestionReply` | id、questionId、messageId、repliedBy、createdAt | 答复与消息一对一；消息必须在发送时绑定问题；每答复一条记录；答复内容从消息取（DB 阶段决定是否冗余摘要） |
+| `QuestionReply` | id、questionId、messageId、repliedBy、createdAt | 答复与消息一对一；由 workbench 答复编排在事务中将 core 产生的消息绑定到问题（core `Message` 不持有 `questionId`、不感知问题表）；每答复一条记录；答复内容从消息取（DB 阶段决定是否冗余摘要） |
 | `Task`（聚合根） | id、code、eventId、text（说明）、ownerId（可空）、status、dueText（期限文本，可空）、createdBy、createdAt、updatedAt | 关联事件与来源消息集合；状态见 §4.2；`ownerId` 空表示待认领 |
 | `PersonalTodo` | id、userId、taskId、text、dueText、createdAt、updatedAt | 仅本人可见；`(userId, taskId)` 唯一；仅当任务负责人=本人且任务未完成时允许加入；不改变 Task 状态/分配；`userId` 只能为当前用户 |
 | 来源消息关联（关系表） | `QuestionSourceMessage(questionId, messageId)`、`TaskSourceMessage(taskId, messageId)` | 决定可见性与引用；DB 阶段可合并为通用关联表，但领域上按问题/任务归属 |
@@ -190,9 +190,9 @@
 - **答复流程（FR-WB-06 / FR-MSG-10 / BR-14）**：
   - 入口：工作台回复区或绑定问题的会话弹窗；必须选择已有可写会话（原群或私聊/任意可写会话），不自动建群；
   - 校验：当前用户可写目标会话；引用的证据（若有）属于目标会话且当前位置可读；校验失败不发送；
-  - 在**同一事务**中：core 发送消息（幂等）→ 写 `QuestionReply` → 若有 `questionId` 则把问题状态置为 `REPLIED` 并更新 `updatedAt` → 记录审计；
+  - 由 workbench 编排并在**同一事务**中：调用 core `MessageService.send`（幂等发送普通消息，core 不接触 `wb_*` 表、不接收 `questionId`）→ 写 `QuestionReply` → 若 `questionId` 非空则把问题状态置为 `REPLIED` 并更新 `updatedAt` → 记录审计；
   - 重复提交按幂等规则返回已有结果，不重复创建 `QuestionReply`/状态变更；
-  - 普通聊天消息（未绑定 questionId）不改变问题状态。
+  - 普通聊天消息（core 发消息接口或未经 workbench 问题答复编排）不改变问题状态。
 - **Task 创建**（P0 来源）：
   - Agent `create_task` 写入 Tool（用户确认后）：任务说明、关联事件、负责人（可空）、期限文本（可空）、来源消息 ids；
   - 新任务状态：有负责人 → `ASSIGNED`，无负责人 → `UNCONFIRMED`（待认领）；
@@ -266,7 +266,7 @@
 | id、occurredAt | 发生时间 |
 | actorId（可空=系统） | 操作人用户 ID；Agent 写入为确认执行的用户 ID |
 | actionType | 枚举/约定字符串，如 `AUTH_LOGIN_FAILED`、`ACCOUNT_DISABLED`、`ACCOUNT_ROLE_CHANGED`、`MESSAGE_SENT`、`WORKBENCH_REPLY_SENT`、`QUESTION_CREATED`、`TASK_CREATED`、`PERSONAL_TODO_...`、`SKILL_CREATED/UPDATED/TOGGLED`、`MODEL_CONFIG_UPDATED`、`AGENT_RUN_...`、`AGENT_TOOL_APPROVED/REJECTED`、`DATA_IMPORT` 等 |
-| targetType / targetId | 目标类型与业务编号/ID（如 MESSAGE/Q/TASK/SKILL/USER） |
+| targetType / targetId / targetCode | targetType：目标类型（USER/CONVERSATION/MESSAGE/QUESTION/TASK/SKILL/MODEL_CONFIG 等）；targetId：目标内部数字主键（BIGINT，可空、多态不建外键）；targetCode：目标业务编号/名称（如 U011、Q-101、MA000001、TASK-001、SK-1、default） |
 | summary | 脱敏摘要，不保存完整业务消息正文/密钥/Prompt 原文 |
 | result | `SUCCESS / FAILED / DENIED`（可空） |
 | requestId / traceId | 请求追踪 ID；Agent 相关可带 runId |
@@ -350,6 +350,7 @@
 
 - 幂等：重复请求命中消息幂等，不重复写 `QuestionReply`、不重复推进状态、不重复审计（或审计幂等命中）。
 - 若引用的是非本会话证据/不可读消息 → 在步骤 2 拒绝，不发送、不改状态。
+- 模块边界：core 的 `POST /api/conversations/{conversationId}/messages` 只发送普通聊天消息（无 `questionId`）；绑定问题并推进状态只能走 `POST /api/workbench/replies`，由 workbench 编排 core 消息服务与自身问题表，避免 core 反向依赖/写入 `wb_*`。
 
 ### 5.4 Agent 事件分析（`@this` 只读）
 
