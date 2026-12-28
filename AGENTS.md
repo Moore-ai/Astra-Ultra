@@ -14,6 +14,11 @@
 2. **确认任务范围**：关联的 `FR-*/BR-*/UC-*`、是否涉及 `docs/openapi.yaml`、数据库迁移、UI 设计/tokens、公共模块 `astra-common`/`astra-app`、跨模块协作。
 3. **确认交付与门禁**：对应里程碑/门禁（`docs/acceptance-gates.md`）、必须的测试与证据。
 4. **不清楚或发现冲突时停下询问**：需求/文档矛盾、边界不清、需要新增依赖、需要改动其他模块或契约、缺少密钥/环境、门禁无法通过——先向用户确认，不要自行选择或跳过。
+5. **GitHub / MCP 协作**：涉及 GitHub MCP、分支/PR、Issue、合入或管理 `main` 时，必须遵守 `docs/github-mcp-workflow.md`：
+   - 需要 GitHub MCP 但当前不可用/鉴权失败时，先向用户说明并请其配置；**不要把 API Key/token 写入仓库、文档、日志或 git remote URL**；
+   - 功能模块只在自己的分支上提交本人模块的改动，通过 PR 合入 `main`；**不得自行合并 PR，不得直接改 `main`**；
+   - 需要修改其他模块、公共模块或新增/变更需求时，**不要先写代码**，通过 GitHub MCP 提交 `[CR]` 变更请求 Issue；由验收/合并负责人评估（驳回或纳入下一轮迭代，紧急情况由用户裁决）；
+   - 验收/合并负责人主动检查并评审 PR/Issue/CI、处理合并与冲突、维护 `main` 健康，并按门禁把关。
 
 > 纯只读分析/答疑不需要等模块确认；一旦要修改仓库内容，就必须遵守本节。
 
@@ -30,6 +35,9 @@ Astra 是一个「事件协同办公」全栈基础版项目：自建聊天 + �
 ```
 D:\edge\design\
 ├─ AGENTS.md                       # 本文件：唯一总入口（长期有效规则）
+├─ .github\
+│  ├─ PULL_REQUEST_TEMPLATE.md     # PR 模板（功能模块提交用）
+│  └─ ISSUE_TEMPLATE\change_request.md  # [CR] 变更请求 Issue 模板
 ├─ docs\
 │  ├─ requirements.md              # 需求规格（FR/BR/UC、P0/P1、范围）
 │  ├─ domain-model.md              # 领域模型、状态机、模块边界、Tool 与审批
@@ -39,6 +47,7 @@ D:\edge\design\
 │  ├─ technical-design.md          # 技术方案（架构/安全/SSE/部署/测试）
 │  ├─ development-constraints.md   # 开发约束（模块/编码/Git/安全/测试/文档）
 │  ├─ acceptance-gates.md          # 验收门禁 G0～G5、UC 验收、PR 自检、发布检查
+│  ├─ github-mcp-workflow.md       # GitHub MCP 配置、PR/Issue、变更请求与验收合并流程
 │  └─ prototype-inventory.md       # 原型功能分类清单（需求/设计/剔除/不纳入/P1）
 ├─ database\
 │  ├─ 01_schema.sql                # MySQL 8 DDL（24 张表）
@@ -68,7 +77,8 @@ D:\edge\design\
 4. `docs/technical-design.md` + `docs/openapi.yaml` + `docs/api-design.md`：技术实现、接口契约、错误码、SSE 事件。
 5. `docs/database-design.md` + `database/`：表结构、迁移与样例数据。
 6. `docs/development-constraints.md` + `docs/acceptance-gates.md`：开发前必读的约束、PR 清单、门禁与验收。
-7. `docs/prototype-inventory.md`：需要对照旧原型功能时查阅其分类。
+7. `docs/github-mcp-workflow.md`：GitHub MCP 配置/API Key 规则、角色分工、PR 流程、`[CR]` 变更请求、验收负责人合并与管理 main 的规则。
+8. `docs/prototype-inventory.md`：需要对照旧原型功能时查阅其分类。
 
 规则：
 
@@ -118,7 +128,7 @@ D:\edge\design\
 必须遵守 `docs/development-constraints.md` 与 `docs/acceptance-gates.md`，重点：
 
 - **工作流**：确认角色/模块与范围 → 读相关文档/契约 → 更新文档/契约（如需要）→ 实现 → 跑测试/契约/门禁 → 更新文档并报告。接口先改 `docs/openapi.yaml` 再实现；数据库只走 Flyway 迁移并同步 `docs/database-design.md`。
-- **Git/评审**：`main` 受保护，走分支 + PR；PR 关联 `FR/BR/UC`、写验证结果；至少 1 名非作者评审（跨模块/公共改动 2 名）；禁止提交密钥/构建产物/临时文件；禁止修改 `prototype/`。
+- **Git/评审/GitHub MCP**：`main` 受保护，走分支 + PR；PR 关联 `FR/BR/UC`、写验证结果；至少 1 名非作者评审（跨模块/公共改动 2 名）；禁止提交密钥/构建产物/临时文件；禁止修改 `prototype/`。GitHub MCP/PR/Issue/变更请求/验收合并职责按 `docs/github-mcp-workflow.md` 执行：功能模块不主动做越界变更，先提 `[CR]` Issue；验收/合并负责人负责 main、评审合并与变更请求评估。
 - **后端**：Controller 只做路由/校验/权限注解/DTO；业务规则与事务在 Service；严禁跨模块 Mapper/Entity；所有权限从服务端 `CurrentUser` 取；写操作记审计（不含正文/密钥/Prompt/私有推理）。
 - **Agent/Tool**：只能注册 5 个 P0 Tool；Tool 调用 core/workbench 公开服务并带当前用户上下文；写入 Tool 必须审批挂起/本人确认/二次校验/记审计；SSE 事件类型与 payload 遵守 `api-design.md`；不把模型私有推理写入 trace/日志；新增 Tool 先改文档并评审。
 - **前端**：REST 统一走 `src/api`，SSE 统一走 `src/sse`；权限只做展示；Markdown 经 DOMPurify；使用设计 token 与 `ui-design.md` 的状态/文案；禁止复制原型 HTML/CSS/JS；未批准依赖不得引入。

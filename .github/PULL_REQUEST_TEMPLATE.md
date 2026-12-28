@@ -1,0 +1,28 @@
+## 关联
+- FR/BR/UC：
+- Issue/变更请求：
+
+## 变更内容
+- 负责模块：
+- 改动摘要：
+- 影响文件/模块：
+
+## 文档与契约
+- [ ] 已同步 `docs/openapi.yaml` / `docs/api-design.md`（如涉及接口）
+- [ ] 已同步 `docs/database-design.md` / Flyway 迁移（如涉及库表）
+- [ ] 已同步 `docs/ui-design.md` / `docs/design-tokens.json`（如涉及 UI）
+- [ ] 其他文档更新：
+
+## 验证证据
+- [ ] 后端 `mvn -B verify`（单测/ArchUnit/集成）
+- [ ] 前端 `lint` / `typecheck` / `test:unit` / `build`
+- [ ] E2E / 契约 / 迁移验证
+- 实际命令与结果：
+- 截图/录屏（前端）：
+
+## 风险与回滚
+
+## 自检
+- [ ] 未修改 `prototype/`；未引入未批准依赖；未提交密钥/构建产物
+- [ ] 只修改自己负责模块（或已获跨模块批准）
+- [ ] 功能符合当前已批准需求/变更请求

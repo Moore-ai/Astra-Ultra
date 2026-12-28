@@ -92,6 +92,7 @@
 6. **禁止提交**：`node_modules/`、`frontend/dist/`、`backend/**/target/`、`.env`、真实密钥/密码/API Key、日志、IDE 配置、本地数据库文件、临时截图/工具输出（`.gitignore` 已覆盖，发现误提交需立即移除并轮换密钥）。
 7. **合并方式**：squash merge 或 rebase 保持线性历史（团队统一即可）；合并前必须最新 `main` 通过 CI 且无未解决 review；禁止跳过门禁强制合并（例外流程见 `acceptance-gates.md`）。
 8. **并发冲突**：跨模块接口/公共 DTO 变更先合并契约（`docs/openapi.yaml` + 公共接口 PR）再由各模块跟进；文件冲突由对应 owner 协商解决，不直接覆盖他人改动。
+9. **GitHub/MCP 协作**：MCP 配置/API Key、功能分支→PR、`[CR]` 变更请求 Issue、验收/合并负责人评估与合并 main 的规则见 `docs/github-mcp-workflow.md`；功能模块不得直接改 `main` 或自行合并 PR；越界/新需求先提 Issue，不得先写代码。
 
 ---
 
