@@ -238,6 +238,11 @@ AgentRuntime（线程池异步执行）：
 
 ---
 
+### 4.4 并行开发的契约工具
+
+- HTTP 和 SSE 数据字段以 OpenAPI 为准。前端开发依赖 openapi-typescript 7 生成类型，yaml 2 解析契约用于 CI，ESLint 9 + typescript-eslint 8 + eslint-plugin-vue 9 检查代码。均不进入生产包。
+- Java 17 接口与 record 直接编译，使用 JUnit、Mockito 和 ArchUnit 1.3.0 检查模块依赖。公共变更由验收分支集中提交，评审与接入顺序见 parallel-development.md。
+
 ## 5. 实时通道与 SSE 设计
 
 P0 统一采用 **REST 写入 + SSE 服务端推送**；不引入 WebSocket。

@@ -18,10 +18,11 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
-    baseline-on-migrate: true
+    baseline-on-migrate: false
   jackson:
     time-zone: Asia/Shanghai
-    date-format: yyyy-MM-dd HH:mm:ss
+    serialization:
+      write-dates-as-timestamps: false
 
 mybatis-plus:
   configuration:
@@ -40,6 +41,9 @@ management:
     web:
       exposure:
         include: health
+  health:
+    redis:
+      enabled: ${ASTRA_REDIS_HEALTH_ENABLED:true}
   endpoint:
     health:
       show-details: never

@@ -11,7 +11,6 @@
 -- ============================================================================
 
 SET NAMES utf8mb4;
-USE `astra`;
 SET FOREIGN_KEY_CHECKS = 0;
 START TRANSACTION;
 
