@@ -58,6 +58,27 @@
 
 - 在 GitHub 仓库 Settings/Rules 中保护 `main`：禁止直接 push/force push；要求 PR 合并；要求至少 1 个 approve（公共/跨模块 2 个）；要求状态检查（CI）通过后再合并；限制可合并角色。
 - 当前 PAT 无 Administration 权限，验收负责人/用户需要提醒仓库所有者完成该配置；在配置前，验收负责人靠流程把关，不接受直接推 main 的变更。
+- 单一共享 token 无法从 GitHub 层面区分模块；模块分支隔离目前由“文档规则 + PR 审查 + main 分支保护”保证。后续如需硬限制，可为每个模块配置独立 GitHub 账号/token 或使用仓库 ruleset/CI 路径检查。
+
+### 2.5 已创建的模块开发分支与当前账号配置（2026-12-28 确认）
+
+**长期模块分支**（已完成创建，基线 `main@dc55df7`）：
+
+| 负责角色/模块 | 唯一开发分支 | 说明 |
+|---|---|---|
+| 前端 | `dev/frontend` | 前端 agent 只在此分支开发/提交 |
+| 后端基础聊天/账号/审计（astra-core） | `dev/core` | core agent 只在此分支开发/提交 |
+| 后端工作台（astra-workbench） | `dev/workbench` | workbench agent 只在此分支开发/提交 |
+| 后端 Agent（astra-agent） | `dev/agent` | agent agent 只在此分支开发/提交 |
+| 验收/合并负责人 | 管理 `main`（合并 PR） | 自己产生的 `astra-app`/CI/文档等非合并改动使用 `chore/acceptance-<简述>` 分支并走 PR；用户明确要求时可直接维护 main |
+
+- 功能模块 agent **只能**在当前负责模块对应的 `dev/<module>` 分支开发、提交、推送；禁止直接写 `main` 或其他 `dev/*` 分支；完成后从 `dev/<module>` 向 `main` 提 PR/合并请求；**模块 agent 不得自行合并 PR**。
+- 模块分支是长期分支：每次开始新任务前先同步最新 `main` 到 `dev/<module>`（推荐 merge `main` 避免强制推送；如确需 rebase 只能对本人负责的模块分支操作并避免覆盖他人提交）；验收合并 PR 后模块 owner 再同步 main。
+- 当前**暂无模块负责人独立 GitHub 账号映射**，统一使用共享账号 `zxyzsszws` 操作 MCP：
+  - 因此 `assignees`/`@用户名` 暂时不能把任务自动路由到不同模块的人/agent；**不依赖 @ 自动唤醒本地 agent**；
+  - 任务分派先使用 Issue 模板 + 标题/标签（`iteration-task`、`iteration:n`、`module:<module>`、`priority:*`）；验收负责人创建后需在交付说明/评论中告知用户，由用户转发给对应模块 agent，或模块 agent 每轮开始主动查询带自己 `module:*` 标签的未关闭 Issue；
+  - 后续有独立 GitHub 账号后再用 `assignees`/`@handle` 精准通知。
+- **不考虑使用 GitHub Copilot coding agent**：不调用 `assign_copilot_to_issue`/`create_pull_request_with_copilot` 等 Copilot 代理能力；任务由用户/模块 agent 按上述流程领取。
 
 ---
 
@@ -66,8 +87,8 @@
 | 角色 | 可以做 | 不可以做 |
 |---|---|---|
 | **用户（Owner）** | 配置 MCP/API Key；决定需求与优先级；最终裁决争议；管理仓库权限/分支保护；授权例外 | — |
-| **验收/合并负责人（Maintainer / acceptance）** | 主动检查 open PR/Issue；评审代码与证据；运行/核对 CI 与门禁；合并/关闭 PR；解决合并冲突（必要时与作者协作）；评估变更请求并关闭/排期；管理 main、标签/里程碑、发布与分支清理 | 不经评审直接写入功能代码到 main；忽略门禁/测试强推；替功能模块实现越界大功能（如确需紧急修复应走 PR 并记录） |
-| **功能模块 agent**（core/workbench/agent/frontend/docs） | 在负责模块内按需求开发；建自己的功能分支；提交 PR 到 main；提变更请求 Issue；响应评审意见；补测试/文档 | 直接改 main；改其他模块/原型文件；未确认模块就开始开发；未获批准就实现越界/新需求；合并自己的 PR；把密钥写入仓库 |
+| **验收/合并负责人（Maintainer / acceptance）** | 主动检查 open PR/Issue/迭代任务；评审代码与证据；运行/核对 CI 与门禁；合并/关闭 PR；解决合并冲突（必要时与作者协作）；评估变更请求并关闭/排期；创建/更新第 N 轮迭代任务 Issue 并通知用户/模块负责人；管理 main、标签/里程碑、发布与分支清理 | 不经评审直接写入功能代码到 main；忽略门禁/测试强推；替功能模块实现越界大功能（如确需紧急修复应走 PR 并记录） |
+| **功能模块 agent**（core/workbench/agent/frontend） | 只在自己模块的 `dev/<module>` 分支内按需求开发/提交；从 `dev/<module>` 提 PR 到 main；提变更请求 Issue；响应评审意见；补测试/文档 | 直接改 main 或其他模块分支；改其他模块/原型文件；未确认模块就开始开发；未获批准就实现越界/新需求；合并自己的 PR；把密钥写入仓库 |
 | **CI / Actions** | 自动构建、测试、检查；作为合并证据 | 被绕过或被伪造结果 |
 
 > 角色确认仍遵守 `AGENTS.md` §0：不清楚自己负责哪个模块时禁止先开发，先向用户询问。
@@ -78,16 +99,17 @@
 
 ### 4.1 功能模块提交变更（正常流程）
 
-1. **确认角色/模块与范围**（AGENTS §0）：只处理自己负责模块内的已批准任务/需求编号。
-2. 同步 `main` 最新（本地 `git fetch`/`pull` 或 `get_file_contents` 核对基线），新建分支：`feat/<module>-<简述>` / `fix/<module>-<简述>` / `docs/<简述>`。
+1. **确认角色/模块与范围**（AGENTS §0）：只处理自己负责模块内的已批准任务/需求编号；确认对应的 `dev/<module>` 分支（见 §2.5）。
+2. **切到自己的模块分支并同步**：`dev/frontend` / `dev/core` / `dev/workbench` / `dev/agent`；开始任务前先将最新 `main` 合并进自己的 `dev/<module>`（解决冲突后再开发）。**禁止在任何其他分支（尤其 `main`）上写代码或提交**；如分支不存在/自己无法判断模块，先问用户或验收负责人。
+   - 默认直接在 `dev/<module>` 上提交；如任务较大，经验收负责人同意可在该模块下使用短期分支（如 `feat/<module>-<简述>`），但只能合回 `dev/<module>`，最终由 `dev/<module> → main` PR 交付。
 3. 修改范围仅限负责模块 + 必要文档；遵守 `development-constraints.md`；同步更新契约/迁移/设计文档。
 4. 本地/CI 运行门禁检查（后端 `mvn -B verify`、前端 `lint/typecheck/test:unit/build`、相关 E2E/契约等），记录真实结果。
-5. 通过本地 git push 分支到 `github` remote，或通过 GitHub MCP 写文件/建分支；创建 PR 到 `main`：
-   - 先检查仓库是否有 PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`，本仓库已提供）；
-   - 标题清晰，正文按模板填写：摘要、关联 `FR/BR/UC`、变更内容/模块、测试与证据、文档/契约/迁移、风险/回滚、截图（前端）；
-   - WIP 可先建 Draft PR；完成后标记 ready 并通知验收负责人。
-6. 响应评审：修改/补测试/更新文档；不自行合并；PR 合并由验收负责人执行。
-7. 验收负责人合并后，功能分支可清理；功能模块同步 main 再开始下一个任务。
+5. 将提交推送到 `github` remote 的 `dev/<module>` 分支（或通过 GitHub MCP 写该分支文件）；创建/更新 **PR：`dev/<module>` → `main`**：
+   - 先检查 PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`，本仓库已提供）；
+   - 标题清晰，正文按模板填写：摘要、关联 `FR/BR/UC`/Issue、来源分支 `dev/<module>`、变更内容/模块、测试与证据、文档/契约/迁移、风险/回滚、截图（前端）；
+   - WIP 可先建 Draft PR；完成后标记 ready 并告知验收负责人/用户。
+6. 响应评审：在 `dev/<module>` 继续修改/补测试/更新文档（PR 会自动更新）；不自行合并；PR 合并由验收负责人执行。
+7. 验收负责人合并到 `main` 后，模块 owner 把最新 `main` 同步回 `dev/<module>`，再开始下一个任务。
 
 ### 4.2 越界/新需求变更请求（Change Request，必须遵守）
 
@@ -106,18 +128,42 @@
    - 只描述问题、必要性、影响与建议，不附带未经批准的越界代码；不发 PR。
 3. 验收/合并负责人收到/主动检查到 `[CR]` Issue 后评估（见 §4.4）：
    - **不必要/不成立**：评论说明理由 → 关闭 Issue（`state_reason=not_planned`）；不进入迭代。
-   - **必要但下一轮**：保留 open，标记 `next-iteration`/里程碑，纳入迭代计划；通知相关模块 owner；功能模块在未获排期前不得实现。
-   - **必要且紧急/当前迭代**：先更新需求/领域/接口/数据库/UI 设计文档与契约（评审通过），再拆任务给对应模块/分支；之后按正常 PR 流程实现；PR 描述引用该 Issue（`Closes #N` 或 `Refs #N`）。
+   - **必要但下一轮**：保留 open，标记 `next-iteration`/里程碑，纳入迭代计划，并按下文 §4.5 创建第 N 轮迭代任务 Issue；功能模块在未获排期前不得实现。
+   - **必要且紧急/当前迭代**：先更新需求/领域/接口/数据库/UI 设计文档与契约（评审通过），再按 §4.5 拆成当前轮迭代任务 Issue 给对应模块；之后模块 agent 在 `dev/<module>` 正常 PR 流程实现；PR 描述引用该 Issue（`Closes #N` 或 `Refs #N`）。
    - **重复/信息不足**：补充或作为重复关闭，并说明关联 Issue。
 4. 功能模块在获得接受排期并完成文档/契约更新前，不得开始实现该变更；不得通过直接发 PR 绕过变更请求流程。
+
+### 4.5 第 N 轮迭代需求变更与任务派发（Issue + 标签，适配当前无独立账号）
+
+适用：验收/合并负责人在第 N 轮迭代开始前完成需求/设计/契约变更后，把实现任务分派给模块 agent（当前无模块负责人独立 GitHub 账号，不使用 Copilot 代理）。
+
+**验收负责人步骤**：
+
+1. 先更新 `docs/requirements.md`/领域/UI/OpenAPI/数据库等受影响文档并评审（需求变更必须先落文档）；确认任务属于哪个模块（`frontend/core/workbench/agent`）。
+2. 每个需要执行的模块任务创建一个 **迭代任务 Issue**（用 GitHub MCP `issue_write(method=create)`，优先使用 `.github/ISSUE_TEMPLATE/iteration_task.md`）：
+   - 标题：`[ITER <n>][<module>] <任务摘要>`；
+   - 正文：背景/需求变更、关联 `FR/BR/UC` 与来源 `[CR]` Issue、负责模块/分支、交付范围与禁止事项、验收标准/测试要求、依赖与截止时间；
+   - 标签：`iteration-task`、`iteration:<n>`、`module:<module>`、`priority:P0/P1`（如仓库已有标签；否则先保留标题前缀并请用户/验收创建标签）；
+   - 指派：**当前没有模块负责人 GitHub handle 映射，assignee 可留空或仅填共享账号 `zxyzsszws`，不要虚构/乱填用户名**；不要依赖 `@` 自动唤醒模块 agent。
+3. 在 Issue/交付消息中明确写「请 `<module>` 模块负责人/agent 在第 `<n>` 轮完成……」；通过用户转发给对应模块 agent（或模块 agent 在每轮开始时主动查询自己模块标签的 open Issue）。
+4. 若已有 `[CR]` 来源 Issue：在 CR 中评论接受结论并关联新迭代任务 Issue（可保留 CR 作为决策记录），不要重复造相同任务。
+5. 待模块 PR 合并后，关闭/更新对应迭代任务 Issue（`state_reason=completed`），检查未完成任务并汇总本轮状态。
+
+**模块 agent 步骤**：
+
+1. 每轮开始时先查询/接收分配给本模块的 open Issue（标题 `[ITER n][<module>]` 或标签 `module:<module>` + `iteration-task`）；确认任务/分支/验收标准后再开发；有疑问先在 Issue 评论或问用户/验收负责人。
+2. 只在自己的 `dev/<module>` 分支开发，完成后提 PR `dev/<module> → main`，PR 正文写 `Refs #<任务Issue号>`（或 `Closes #<号>`，由验收合并时关闭）；不自行改 Issue 状态/不自行合并。
+3. 验收负责人评审/合并，核对门禁与任务验收标准后关闭 Issue 并汇报。
+
+> 未来若为各模块配置独立 GitHub 账号，可把上述 Issue 的 `assignees` 设为对应 handle，并可用 `add_issue_comment` 的 `@handle` 通知；当前**不启用**该自动通知假设，也不使用 GitHub Copilot coding agent。
 
 ### 4.3 验收/合并负责人的主动回合（每次被调用/每轮开始时）
 
 验收/合并负责人不是被动等通知，在有 GitHub MCP/工具时应主动执行：
 
-1. **盘点**：获取 open PR 列表、open/closed Issue、分支与（如工具可用）workflow/check 状态；确认是否有新提交、冲突、失败。
+1. **盘点**：获取 open PR 列表（确认是否来自 `dev/frontend|core|workbench|agent`）、open/closed Issue（含 `[CR]`、`[ITER n]` 迭代任务）、分支与（如工具可用）workflow/check 状态；确认是否有新提交、冲突、失败。
 2. **评审每个 PR**：
-   - 角色/模块归属是否正确（是否只改自己模块；是否碰了 `prototype/` 或 README/密钥）；
+   - 角色/模块归属是否正确（来源分支必须是 `dev/<module>` 或经同意的短期分支；是否只改自己模块；是否碰了 `prototype/`、密钥或未批准文件；是否误从 `main`/其他分支提交）；
    - 范围是否符合需求/变更请求与当前迭代；关联 `FR/BR/UC`、Issue 是否齐全；
    - 是否遵守 `docs/development-constraints.md`（模块依赖、无跨模块 Mapper、无未批准依赖、API 契约/迁移/设计文档是否同步）；
    - 测试/门禁证据是否真实、足够（必要时查看 code/PR 文件或让作者补；不要只看描述）；
@@ -169,9 +215,12 @@
 
 ### 6.1 分支与提交
 
-- 分支：`feat/<module>-<简述>`、`fix/<module>-<简述>`、`docs/<简述>`、`test/<module>-<简述>`、`chore/<简述>`；模块：`core/workbench/agent/frontend/app/docs`。
+- **模块长期开发分支**：`dev/frontend`、`dev/core`、`dev/workbench`、`dev/agent`（已创建）。功能模块默认只在自己的 `dev/<module>` 分支提交；PR 固定 `dev/<module> → main`。
+- 经验收负责人同意的短期子分支可命名为 `feat/<module>-<简述>` / `fix/<module>-<简述>`，只能合回对应 `dev/<module>`，不直接向 `main` 提 PR。
+- 验收负责人自己的非合并改动使用 `chore/acceptance-<简述>`（如 `chore/acceptance-ci`、`chore/acceptance-docs`）分支并走 PR；合并 PR 到 `main` 是其常规职责。
+- 其他协作（`docs/`、用户指令的临时任务）分支由验收负责人/用户指定；不得用 `main` 直接作为功能开发分支。
 - 提交：Conventional Commits（`feat(core): ...`、`fix(workbench): ...`、`docs: ...`）；一次提交聚焦一个主题。
-- 合并：默认 **squash merge** 到 `main`（PR 标题符合提交规范；验收负责人执行）。
+- 合并：默认 **squash merge** 到 `main`（PR 标题符合提交规范；验收负责人执行）。合并后模块 owner 将 `main` 同步回 `dev/<module>`。
 
 ### 6.2 PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`）
 
@@ -241,10 +290,45 @@ labels: change-request
 ### 6.4 标签/里程碑（建议由验收负责人/用户在 GitHub 创建）
 
 - `change-request`（变更请求）
+- `iteration-task`（第 N 轮迭代任务 Issue）
+- `iteration:1`、`iteration:2`…（迭代编号；也可用里程碑）
 - `next-iteration`（已接受但下轮实现）
 - `module:core` / `module:workbench` / `module:agent` / `module:frontend` / `module:docs`
 - `bug`、`docs`、`blocked`、`priority:P0` / `priority:P1`
-- 如仓库尚未创建标签：标题前缀 `[CR]`/`[bug]` 仍必须使用，验收负责人/用户创建标签后补打。
+- 如仓库尚未创建标签：标题前缀 `[CR]` / `[ITER n]` 仍必须使用，验收负责人/用户创建标签后补打。当前 MCP 无 `create_label` 工具（需用户/验收在 GitHub 页面或用 REST 创建）。
+
+### 6.5 迭代任务 Issue 模板（`.github/ISSUE_TEMPLATE/iteration_task.md`）
+
+```
+---
+name: Iteration Task
+about: 验收负责人进行第 N 轮迭代需求变更后，分派给模块 agent 的任务
+title: "[ITER <n>][<module>] "
+labels: iteration-task
+---
+
+## 迭代与来源
+- 迭代：第 N 轮
+- 来源变更请求/需求变更：Issue #___ / FR-___ / BR-___ / UC-___
+- 负责模块/分支：<frontend|core|workbench|agent> / dev/<module>
+
+## 任务内容
+- 背景与目标：
+- 需要完成的改动（范围）：
+- 明确不做/禁止事项（如不改 prototype、不越界改其他模块、不新增未批准依赖）：
+
+## 验收标准与验证
+- [ ] 功能验收标准（逐条可验证）：
+- [ ] 必须运行的测试/门禁：
+- [ ] 需要更新的文档/契约/迁移：
+- [ ] 依赖/阻塞项：
+- [ ] 截止时间/优先级：
+
+## 交付方式
+- 在 `dev/<module>` 开发并提交 PR `dev/<module> → main`
+- PR 描述中引用本 Issue（`Refs #<issueno>` / `Closes #<issueno>`）
+- 完成后由验收负责人评审合并并关闭本 Issue
+```
 
 ---
 
@@ -265,6 +349,7 @@ labels: change-request
 ## 8. 与现有文档的关系
 
 - 角色/模块确认硬性规则：`AGENTS.md` §0。
+- 模块分支与迭代任务分派：本文件 §2.5（分支映射）、§4.5（第 N 轮迭代任务 Issue）；当前无独立 GitHub 账号映射，使用共享账号 `zxyzsszws` + Issue 标签/用户转发，不使用 Copilot coding agent。
 - 分支/编码/安全/测试约束：`docs/development-constraints.md`（本文件补充 GitHub MCP/Issue 变更请求/验收合并协作流程）。
 - 门禁/缺陷/发布验收：`docs/acceptance-gates.md`（合并前必须满足相应门禁与 PR 自检；验收负责人按此把关）。
 - 本文件变更需由验收角色/用户评审；不得由功能模块单方面修改流程给自己放权。
