@@ -191,6 +191,47 @@ it('loads an off-page direct link by numeric ID and shows the member list even i
   expect(view.find('[role=dialog]').exists()).toBe(false)
 })
 
+it('keeps members after related questions fail, then links to visible parents and standalone questions', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  await open('/messages?cid=4')
+  const question = {
+    id: 7,
+    code: 'Q7',
+    title: '窗口时间确认',
+    status: 'OPEN',
+    eventId: 11,
+    replyMessageIds: [],
+  } satisfies components['schemas']['ConversationQuestionPage']['items'][number]
+  const data = {
+    page: 1,
+    pageSize: 10,
+    total: 2,
+    items: [question, { ...question, id: 8, title: '独立问题', eventId: null }],
+  } satisfies components['schemas']['ConversationQuestionPage']
+  let fail = true
+  apiClient.defaults.adapter = async (config) => {
+    expect(config.url).toBe('/workbench/conversations/4/questions')
+    expect(config.params).toEqual({ page: 1, pageSize: 10 })
+    return {
+      config,
+      status: fail ? 503 : 200,
+      statusText: '',
+      headers: {},
+      data: { code: fail ? 'INTERNAL_ERROR' : 'OK', requestId: 'test', message: '', data },
+    }
+  }
+  await view.get('[aria-label="会话信息"]').trigger('click')
+  await flushPromises()
+  const panel = view.get('[role=dialog]')
+  expect(panel.text()).toContain(user.name)
+  expect(panel.text()).toContain('相关事项加载失败')
+  fail = false
+  await panel.get('[role=alert] button').trigger('click')
+  await flushPromises()
+  expect(panel.get('a[href="/work/event/11?issue=7"]').text()).toContain(question.title)
+  expect(panel.get('a[href="/work/question/8"]').text()).toContain('独立问题')
+})
+
 it('uses server-side mention filtering and trimmed search, and leaves search available with no matches', async () => {
   sessionStorage.setItem(sessionKey, login.token)
   await open('/messages?page=1&filter=at&q=保障')

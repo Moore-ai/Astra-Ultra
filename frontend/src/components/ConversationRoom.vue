@@ -9,6 +9,7 @@ import AppIcon from './AppIcon.vue'
 import MessageHistory from './MessageHistory.vue'
 import MessageComposer from './MessageComposer.vue'
 import ProfileCard from './ProfileCard.vue'
+import RelatedQuestions from './RelatedQuestions.vue'
 
 type S = components['schemas']
 const props = defineProps<{ id: number; backQuery: Record<string, string | number> }>()
@@ -145,6 +146,7 @@ onBeforeUnmount(() => {
             <small>{{ member.departmentName }} · {{ roleNames[member.role] }}</small>
           </li>
         </ul>
+        <RelatedQuestions :conversation-id="id" />
         <small>仅显示你有权查看的成员与消息。</small>
       </div>
       <ProfileCard v-if="profile" :user-id="profile" @close="profile = undefined" />
