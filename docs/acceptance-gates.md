@@ -1,0 +1,280 @@
+# Astra 验收门禁与检查表 v1.0（步骤 7）
+
+| 项目 | 内容 |
+|---|---|
+| 版本 | v1.0（开发前定稿） |
+| 日期 | 2026-12-27 |
+| 状态 | 生效 |
+| 依据 | `docs/requirements.md`（FR/BR/UC）、`docs/development-constraints.md`、`docs/technical-design.md`、`docs/openapi.yaml`、`docs/ui-design.md`、`docs/database-design.md` |
+
+> 目的：定义每个阶段**能否进入下一阶段 / 能否合并 / 能否发布验收**的客观门禁、必须提交的证据与责任人。门禁未通过不得进入下一里程碑；例外必须按 §6 记录。
+
+---
+
+## 1. 门禁总览
+
+| 门禁 | 对应阶段 | 目的 | 状态 |
+|---|---|---|---|
+| **G0 文档与契约冻结** | 计划阶段（步骤 1～7） | 需求/领域/UI/DB/API/技术/约束/门禁全部完成并评审 | 文档已完成（步骤 1～7），待团队评审签署 |
+| **G1 工程基线（M0）** | 骨架可构建、迁移可跑、CI 骨架 | 工程、配置、迁移、测试与 CI 基础可复现 | 待做（当前仅 Maven/npm 空骨架构建通过） |
+| **G2 核心能力（M1）** | 登录/账号/通讯录/会话消息/聊天 SSE/基础审计 | core 功能与权限/幂等/实时基础验收 | 待做 |
+| **G3 工作台（M2）** | 工作台列表/详情/答复/个人待办 | 协同领域规则与可见性验收 | 待做 |
+| **G4 Agent（M3）** | Agent 弹窗后端 Harness/SSE/5 Tool/审批 + 技能模型配置 | 单 Agent 流程、执行过程、写入审批验收 | 待做 |
+| **G5 系统管理与全链路验收（M4）** | 用户角色/审计页面、前后端联调、全量 E2E/安全/视觉、发布包 | P0 整体验收与演示/发布准备 | 待做 |
+
+---
+
+## 2. 各门禁进入/退出条件与证据
+
+### G0 文档与契约冻结
+
+**进入条件**：步骤 1～6 文档与步骤 7 约束/门禁已完成。
+**必须满足（退出条件）**：
+
+- [x] `docs/requirements.md`、`docs/domain-model.md`、`docs/ui-design.md` + `docs/design-tokens.json`、`docs/database-design.md`、`docs/technical-design.md`、`docs/openapi.yaml` + `docs/api-design.md`、`docs/development-constraints.md`、`docs/acceptance-gates.md` 存在且互相引用一致。
+- [x] `docs/openapi.yaml` YAML 解析通过、`$ref` 无失效（318 refs 校验通过）。
+- [x] `database/01_schema.sql` 表/列/FK 结构校验通过（24 表/47 外键），样例 seed SQL 生成并记录口径。
+- [x] `prototype/` 冻结规则写入 `AGENTS.md`；正式代码未依赖/复制原型。
+- [x] `backend/` 五模块骨架 `mvn -B -DskipTests package` 通过；`frontend/` 骨架 `npm install && npm run build` 通过。
+- [ ] 团队评审：各模块负责人对范围/契约/模块边界/约束签字确认（评审记录写入 PR/会议记录/文档评审表）。
+
+### G1 工程基线（M0）
+
+**进入条件**：G0 通过；前后端负责人准备开工。
+**必须满足（退出条件）**：
+
+- **后端**
+  - [ ] `astra-app/src/main/resources/db/migration/V1__baseline.sql` 可从空库 Flyway 执行成功（不含 CREATE DATABASE/USE/DROP），与 `database-design.md` 一致；
+  - [ ] `database/02_seed_sample.sql` 可在迁移后导入成功（重复导入按预期处理/明确失败行为），实际 MySQL 8 验证记录；
+  - [ ] `astra-common` 统一响应/错误码/`CurrentUser`/全局异常处理落地；`astra-app` SecurityFilterChain 空基线启动成功（`/actuator/health` 200）；
+  - [ ] ArchUnit 基础测试加入 `mvn verify`；
+  - [ ] Docker Compose（mysql/redis/backend/frontend）可按技术方案启动或至少 compose 配置与 Dockerfile 就绪；Nginx SSE 配置验证；
+  - [ ] 测试骨架：后端至少 1 个单测 + 1 个集成测试（Testcontainers）通过；`mvn -B verify` 通过。
+- **前端**
+  - [ ] ESLint + Prettier（如需）配置完成，`npm run lint` 可用；
+  - [ ] `npm run typecheck`、`npm run test:unit`、`npm run build` 均通过；
+  - [ ] 设计 token CSS Variables 从 `design-tokens.json` 完整落地；路由/布局壳/登录占位可用（可后续迭代）；
+  - [ ] Playwright 骨架与测试脚本加入，能打开前端并输出结果（E2E 用例可随后续里程碑扩充）。
+- **契约/流程**
+  - [ ] OpenAPI 契约校验脚本接入（YAML 解析 + `$ref` + 关键 schema 检查）；前端 API 类型/mock 生成方式确定；
+  - [ ] PR 模板、CI 流水线草案、分支保护规则建立；
+  - [ ] `AGENTS.md` 记录构建/测试/lint/E2E 命令。
+
+**证据**：CI 运行链接/本地命令输出、迁移日志、compose 状态、PR 模板、`mvn verify` 与 `npm run build/lint/test` 结果。
+
+### G2 核心能力（M1）
+
+**范围**：`astra-core` 认证/JWT、账号（仅基础查询/登录所需）、部门/通讯录、会话/消息/搜索/引用/@/幂等、聊天 SSE、审计服务与消息相关审计；前端登录、外壳、消息页、通讯录（可分批合并但门禁按里程碑整体验收）。
+**退出条件**：
+
+- [ ] 后端单测/集成/ArchUnit 通过；`mvn -B verify`；
+- [ ] 前端 `lint/typecheck/test:unit/build` 通过，消息/登录/通讯录页面关键交互与状态实现；
+- [ ] 下列 P0 验收用例通过（可用自动化或记录后的手工+自动化组合）：**UC-01、UC-02、UC-03**（见 §3）；
+- [ ] 安全基线检查通过：登录失败/停用账号/非成员越权/管理员隔离/Secrets 不泄露/消息幂等重复提交（见 §4.1）；
+- [ ] OpenAPI 契约测试覆盖 M1 全部接口，无与契约不一致项；
+- [ ] 本阶段无 S0/S1 缺陷（见 §6）。
+
+### G3 工作台（M2）
+
+**范围**：`astra-workbench` 事件/证据/问题单/任务/个人待办领域与读模型、答复编排、工作台接口；前端工作台列表/详情/来源消息弹层/回复/个人待办/Agent 按钮（`@this` 入口可复用弹窗占位待 M3）。
+**退出条件**：
+
+- [ ] `mvn -B verify`（含 workbench 单测/集成/ArchUnit）与前端构建/测试通过；
+- [ ] **UC-04** 全流程通过（列表分类/搜索/分页、详情、来源消息、可见性裁剪、回复→问题 `REPLIED`、引用校验、无权限拒绝、个人待办）；
+- [ ] 可见性/越权专项测试通过（不可读消息证据/摘要不得出现；独立问题 `QUESTION` item 可打开）；
+- [ ] 前端工作台关键状态（空/加载/错误/只读/无权限）与文案符合 `ui-design.md`；
+- [ ] 无 S0/S1 缺陷。
+
+### G4 Agent（M3）
+
+**范围**：`astra-agent` Harness、`LlmClient`（含 Stub 测试）、SSE 流与重连回放、5 个 Tool、写入审批挂起/恢复/取消/超时、Skill/模型配置管理（后端+前端配置页）、运行时配置校验；前端 Agent 全局弹窗（入口、`@this` chip、流式回答、执行过程时间线、证据引用、审批卡、错误/取消/空态；消息页 AI 总结入口；工作台 Agent 按钮）。
+**退出条件**：
+
+- [ ] 后端 `mvn -B verify`：Harness Stub 测试覆盖正常文本、tool_call、只读 Tool、写入 Tool 审批确认/拒绝/超时/取消、非法/非白名单 Tool、权限失败、SSE 重连 `afterSeq` 回放、步数/超时限制；
+- [ ] 5 个 Tool 均只通过 core/workbench 公开服务执行，权限与领域测试通过；
+- [ ] **UC-05、UC-06、UC-07** 通过（见 §3；含前端弹窗与审批卡联调）；
+- [ ] 安全/真实性检查：模型不直接查库、Tool 白名单与参数 schema、审批仅本人、无私有推理 trace、API Key 仅服务端密文/掩码、审计记录完整（§4.2）；
+- [ ] 前端组件测试（ApprovalCard/TraceTimeline/SSE 客户端/ContextChip 等）与构建通过；
+- [ ] 无 S0/S1 缺陷。
+
+### G5 系统管理与全链路验收（M4）+ 发布门禁
+
+**范围**：`astra-app` 装配、系统管理 4 项（用户与角色、Skill 管理、模型配置、审计日志）前后端、全链路联调、Docker Compose 演示环境、安全/视觉/E2E 全量验收。
+**退出条件（全部满足）**：
+
+- [ ] 后端 `mvn -B verify`、前端 `npm ci && npm run lint && npm run typecheck && npm run test:unit && npm run build` 全部通过；
+- [ ] Flyway 在空 MySQL 8 执行成功，seed 导入成功，关键约束（幂等、唯一、外键、审计只追加）验证通过；
+- [ ] E2E 全量 P0 用例（UC-01～UC-08）通过；视觉检查覆盖 `ui-design.md` P0 页面 1440 基准与 ≥1024 适配（关键页截图记录）；
+- [ ] 安全验收清单（§4.1）全部通过；无 S0/S1 缺陷；S2 缺陷已修复或有书面验收豁免（§6）；
+- [ ] Docker Compose 一键启动（mysql/redis/backend/frontend）健康；Nginx 反代 REST/SSE 正常、前端刷新/深链正常；`.env.example` 可用、仓库无密钥；
+- [ ] 审计/日志/监控检查：`/actuator/health` 仅内网/健康；日志无正文/密钥；审计可筛选分页；
+- [ ] 发布/演示检查表（§7）完成；文档与实现一致（OpenAPI diff、数据库设计同步）；`AGENTS.md` 更新。
+- [ ] 验收角色签字 + 模块负责人确认。
+
+---
+
+## 3. P0 验收场景（与 `requirements.md` §4 对齐）
+
+> 每个场景须在 G2～G5 对应里程碑运行；E2E 应尽量自动化，不能自动化的证据需记录（步骤/截图/日志）。测试数据使用样例库账号（`U011/U008/U005/SA01`，默认密码 `Astra@2026`，仅测试环境）。
+
+| 场景 | 关键步骤 | 通过标准 | 主要需求 |
+|---|---|---|---|
+| **UC-01 登录与身份识别** | 正确账号密码登录；错误密码；停用账号登录；过期/无 token 访问；退出 | 正确登录返回 JWT 并进入首页；错误统一提示不泄露账号存在；停用账号被拒（凭据正确时提示停用）；无效 token 401；退出后受保护接口 401；审计记录登录失败/管理操作 | FR-AUTH-01～05、BR-02/08 |
+| **UC-02 会话与消息** | 会话列表筛选/搜索；打开会话历史分页；发送消息；引用回复；@成员；重复提交；非成员访问 | 消息落库并即时可见；引用正确、@ 仅活跃成员；重复请求返回同一 messageId 不重复落库/审计；非成员 403/404；SSE `message.created` 收到（或断线轮询兜底）；会话摘要/排序更新 | FR-MSG-01～11、BR-02/13 |
+| **UC-03 通讯录** | 部门/人员列表、搜索；资料卡；发起单聊；停用账号禁发 | 列表/搜索准确；资料卡含共同群聊；发起单聊获取或创建唯一 DIRECT 会话并跳转；停用账号不可发消息 | FR-DIR-01～05 |
+| **UC-04 工作台协作** | 分类（与我相关/其他可见/全部）/搜索/分页；事件详情；来源消息；填写回复（含引用证据/可选问题/目标会话）发送；越权会话/证据尝试；个人待办增改删；独立问题 `QUESTION` 详情 | 列表字段/计数/排序正确；详情只显示可见证据/问题/任务；来源消息可定位；回复真实落库并生成消息/审计；带 questionId 时问题置 `REPLIED`；普通消息不改状态；目标会话不可写或引用不可读/跨会话证据被拒绝；个人待办仅负责人本人可操作、刷新仍在、不改任务；Agent 按钮打开弹窗并填 `@this`（M3 验收） | FR-WB-01～11、FR-MSG-10、BR-03/04/14 |
+| **UC-05 Agent 事件分析（`@this`）** | 工作台事件详情点击 Agent 按钮 → 弹窗输入 `@this` → 发送 → 观察执行过程/流式回答；多轮追问；伪造/不可见 contextRef | 弹窗打开、输入框预填 `@this`；返回流式文本；时间线显示 Tool（`analyze_event`）调用/结果/完成；引用证据均在当前用户可见范围；不可见/伪造 contextRef 被拒绝；无私有推理内容 | FR-WB-09、FR-AGENT-01～05/07/09 |
+| **UC-06 消息 AI 总结与回复草拟** | 消息页点击「AI 总结」打开同一弹窗带入会话上下文；发送/流式；工作台/会话内草拟回复 | 打开同一 Agent 弹窗并带会话上下文；流式回答 + 执行过程；`summarize_conversation` 仅返回当前用户所属会话的可见消息摘要并附引用/缺项；`draft_reply` 只生成草稿不发送；Agent 不越权 | FR-MSG-10（AI 入口）、FR-AGENT-01/02/05/07 |
+| **UC-07 Agent 创建问题单/任务（写入审批）** | 要求 Agent 创建任务/问题单 → 观察审批卡 → 分别确认/取消；过期/重复确认；无权限事件/负责人 | 写入 Tool 先 `approval_required` 挂起（Run `WAITING_APPROVAL`）；确认后执行落库、返回最终回答、审计 `TASK_CREATED/QUESTION_CREATED` + 审批记录；取消/超时不落库并回传拒绝；仅 Run 所属用户可审批；重复确认幂等；越权/无效参数被拒绝且不产生半成品；执行过程可回看 | FR-AGENT-04～09、BR-05/06/07/08/13 |
+| **UC-08 系统管理** | 管理员登录；搜索/停用/启用账号；修改角色（含最后管理员/内置管理员保护）；新建/编辑/启停 Skill（含工具白名单校验）；修改模型配置（apiKey 省略/覆盖/脱敏/连通性测试）；审计日志筛选分页；删除接口/管理员访问业务接口 | 操作生效并写审计；内置管理员不可停用、不能移除最后一个管理员；Skill 仅允许 5 个 Tool 白名单，停用/不存在不可执行；模型配置 Key 只返回掩码、保存后加密、测试真实返回；审计只读/可筛选/分页/不含正文；管理员无法读消息正文/代发/进业务工作台；普通用户无法访问 `/api/admin/**`（403） | FR-ADMIN-01～05、FR-AUTH-03/05、BR-08/09/10 |
+
+---
+
+## 4. 非功能与专项验收清单
+
+### 4.1 安全与权限（每个里程碑相关项必跑；G5 全量）
+
+- [ ] 无 token/过期 token/篡改 token 访问受保护接口 → 401；停用账号旧 token → 401/403。
+- [ ] 登录失败提示不泄露账号是否存在；连续失败触发限流（如实现，429 可接受）。
+- [ ] 非会话成员读会话/消息/发送 → 403/404；无权会话不出现在列表。
+- [ ] 工作台证据/问题/任务按可见消息裁剪；直接请求不可见事件/问题 → 404/403；摘要不含不可读消息内容。
+- [ ] 管理员接口仅 ADMIN；管理员 token 调业务接口被拒；管理员无法读取消息正文/代发消息；管理员页面不显示业务正文。
+- [ ] 工作台回复校验目标会话可写、引用证据同会话可读；失败不发送、不改问题状态、不写答复记录。
+- [ ] 写入 Tool 必须本人审批；审批过期/取消/拒绝不产生业务数据；重复确认幂等；审批越权返回 403。
+- [ ] Tool 白名单、参数 schema、服务端权限二次校验（Stub/测试覆盖越权/非法 tool）。
+- [ ] Redis/DB/日志/响应/审计中无密码、JWT secret、API Key 明文、完整消息正文、Prompt 原文、模型私有推理。
+- [ ] 前端 Markdown/Agent 回答经 DOMPurify 清洗；XSS 输入不执行脚本；无未清洗 `v-html`。
+- [ ] 幂等：并发/重复发相同消息只落一条；重复回复不重复推进问题状态/不重复答复记录。
+- [ ] `.env`/密钥未进 git；样例密码/占位 Key 不用于生产；CORS/安全头/Actuator 配置符合技术方案。
+
+### 4.2 Agent / Harness 专项
+
+- [ ] Stub `LlmClient` 测试通过：普通文本、工具调用、只读 Tool 自动执行、写入 Tool 挂起、确认/拒绝/超时/取消、非法/非白名单 Tool、权限拒绝、异常/超时、重连 `afterSeq` 回放。
+- [ ] 同一会话同时仅一个活跃 Run（409）；步数/超时限制生效；取消后无僵尸 RUNNING、无写入。
+- [ ] SSE 事件顺序/格式/心跳/断开重连正常；事件先落库再推送；`trace_event` 可回看且不含私有推理。
+- [ ] 5 个 Tool 与 `domain-model.md` §3.4.3 对应；Skill `allowedTools` 仅 5 个合法 Tool；停用/禁用的 Skill 不可运行。
+- [ ] 模型配置：`api_key_encrypted` 密文存储，接口仅返回掩码；连通性测试不泄露 Key；`base_url/model/temperature/max_tokens/timeout` 校验生效；无旧检索参数/全局 Prompt 字段。
+- [ ] 真实模型手动联调记录（可选，需环境真实 Key，不入 CI）。
+
+### 4.3 数据库与迁移
+
+- [ ] Flyway 空白库从 V1 起执行成功（V2... 增量也顺序成功）；`flyway_schema_history` 正常。
+- [ ] 24 张表/模块前缀/关键唯一约束/外键/CHECK 与 `database-design.md` 一致；无被剔除功能的表（工单/授权/通知/模拟字段等）。
+- [ ] 样例数据可导入，数量与文档一致；重复导入/FK/唯一约束行为符合预期（开发重置脚本或重复迁移策略明确）。
+- [ ] `audit_log` 只追加（无 UPDATE/DELETE 接口）；软删/停用规则正确。
+- [ ] 数据库设计变更均有文档+迁移脚本+样例更新，无手工改库。
+
+### 4.4 前端 / UI / 可访问性
+
+- [ ] P0 页面/组件按 `ui-design.md` §4 实现：登录、外壳、工作台列表/详情/来源消息弹层、消息/会话弹窗、通讯录、Agent 全局弹窗（含审批卡/时间线/错误/空态）、系统管理 4 tab。
+- [ ] 状态齐全：空/加载/错误/只读/无权限；关键文案去演示化（无“模拟/本地规则/时点/工单/演示”等，除测试数据/隐藏层不出现）。
+- [ ] 设计 token 一致（颜色/字阶/间距/圆角）；Element Plus 主题覆盖；无大量硬编码色值。
+- [ ] 1440×900 基准与 ≥1024 适配；桌面 Chrome/Edge 最新两个大版本；无致命控制台错误/未处理 Promise。
+- [ ] 键盘可达/焦点管理（弹窗焦点陷阱/关闭归还焦点）、对比度符合 `ui-design.md` §2 检查、按钮/输入有可读 label。
+- [ ] Agent 弹窗：@this chip、流式内容、执行过程折叠/展开、审批等待/确认中/成功/失败/取消/超时六态、重试/停止、断线重连无重复/丢消息；不展示私有推理。
+- [ ] 无 `prototype/` 代码/样式复制；无未批准依赖；`npm run build` 产物正常。
+
+### 4.5 部署 / 运维 / 演示
+
+- [ ] Docker Compose 启动 mysql/redis/backend/frontend；healthcheck 正常；`/actuator/health` 仅健康信息。
+- [ ] Nginx：静态资源缓存、SPA history fallback、`/api` 反代、SSE 关闭 `proxy_buffering`/长读超时/无 gzip 干扰；刷新深层路由不 404。
+- [ ] 环境变量覆盖默认配置；`.env` 不入库；生产 profile 不导入样例/不启用 Swagger UI 公开暴露（按部署策略）。
+- [ ] 服务重启/SSE 重连/Agent 中断恢复行为可接受；日志含 requestId 便于排查；无敏感日志。
+- [ ] 演示脚本：账号准备、样例数据、模型配置、核心演示路径（UC-01～08）预演通过；备份/重置方式明确。
+
+---
+
+## 5. 构建与测试命令（门禁执行口径）
+
+> 当前状态：`backend` 可 `mvn -B -DskipTests package`，`frontend` 可 `npm install && npm run build`；以下带 * 的脚本/配置需在 M0 建立并登记到 `AGENTS.md`/README。
+
+| 层 | 命令（工作目录） | 门禁要求 |
+|---|---|---|
+| 后端编译+单测+ArchUnit+集成 | `mvn -B verify`（`backend/`） | G1 起每次 PR/CI 必须通过；无 Docker 本地可跳过 Testcontainers 标签，但 CI 必须跑 |
+| 前端安装/类型/构建 | `npm ci && npm run typecheck && npm run build`（`frontend/`） | 每次 PR/CI 必须通过 |
+| 前端 lint* | `npm run lint`（`frontend/`） | M0 配置 ESLint 后必须通过 |
+| 前端单测 | `npm run test:unit`（`frontend/`） | 必须通过；关键组件/store 有测试 |
+| 契约校验* | YAML/$ref 校验 + Springdoc/契约测试（`backend/`、CI） | PR 改接口时必跑；G1 起每次 CI |
+| 数据库迁移/样例* | 空 MySQL 8 执行 Flyway + 导入 seed（Docker/CI 脚本） | G1/G5 必跑；变更迁移必跑 |
+| E2E* | Playwright 启动 compose/测试环境执行 P0 用例（`frontend/`/根脚本） | G2～G5 各里程碑对应用例必须通过；G5 全量 |
+| 视觉/可访问性检查 | 关键页截图对比 + 手工检查（记录到验收记录） | G3/G5 前完成 |
+| OpenAPI diff* | 运行时 Springdoc 与 `docs/openapi.yaml` 对比 | G4/G5 前无未解释差异 |
+
+- 任何跳过/失败命令必须在 PR/验收记录中写明原因、风险与批准人；**不允许静默跳过**。
+- CI 顺序建议：`backend verify`、`frontend ci/typecheck/build/lint/test` 并行 → 契约/迁移校验 → 启动测试栈 → E2E（合并前/夜间；main 保护门禁必须包含核心 E2E 或等价检查）。
+
+---
+
+## 6. 缺陷分级、合并与豁免规则
+
+### 6.1 缺陷等级
+
+| 等级 | 定义 | 示例 | 门禁处理 |
+|---|---|---|---|
+| **S0 Blocker** | 阻断主流程/数据损坏/安全严重漏洞 | 无法登录/启动失败；越权读取消息/管理员读正文；密钥泄露；写入 Tool 未确认即写库；迁移失败 | 立即修复；禁止合并/发布 |
+| **S1 Critical** | 核心 P0 功能不可用或严重错误 | 消息发送失败/重复提交产生重复消息；工作台回复未改问题状态；审批可被他人确认；Agent 流程卡死/死循环；审计缺失关键操作 | 修复后复测；禁止合并/发布 |
+| **S2 Major** | 主要功能异常但有绕过/影响有限 | 某筛选/搜索失效；非关键状态展示错误；E2E 边缘流程失败；性能明显退化 | 发布前修复，或有书面豁免（验收角色+owner） |
+| **S3 Minor** | 体验/文案/样式小问题 | 文案不统一、对齐/间距小偏差、非关键提示 | 可进入 backlog，不阻断门禁 |
+
+### 6.2 合并规则
+
+- 进入 `main` 前：CI 全绿、PR 至少 1 名非作者 review（跨模块/公共改动 2 名）、无 S0/S1、未解决 review 全部关闭；前端改动附关键页面截图/录屏；接口/迁移改动附对应文档与测试结果。
+- 阻断项：任何 S0/S1；密钥泄露；`prototype/` 被修改；跨模块 Mapper 违规；未更新 OpenAPI 的接口变更；未提供迁移脚本的表结构变更；跳过测试。
+- 合并后 `main` 立即触发完整 CI；失败则回滚或负责人立即修复（S0/S1 需记录事故说明）。
+
+### 6.3 豁免流程
+
+1. 填写豁免记录：缺陷编号/门禁项、原因、影响与风险、临时替代控制、责任人、截止日期、批准人（验收角色 + 相关 owner）。
+2. **安全/权限/审计/密钥/数据隔离/数据迁移安全类不允许豁免**；其他仅 S2/S3 可豁免，且发布清单注明。
+3. 豁免项进入追踪清单，到期必须修复并复测；未关闭的 S1/S0 到期自动升级阻断下一次发布。
+
+---
+
+## 7. 发布 / 演示验收检查表（G5 用）
+
+- [ ] 版本/提交号确认；`main` 最新 CI 全绿；无未关闭 S0/S1/S2 豁免过期。
+- [ ] Compose 配置与 `.env.example` 检查；生产/演示环境密钥、数据库密码、`ASTRA_JWT_SECRET`、`ASTRA_LLM_KEY_SECRET` 已替换默认值；`.env` 不入 git。
+- [ ] Flyway 迁移成功；样例数据按需导入（仅演示/测试环境）；管理员/测试账号可用；演示前修改默认密码策略记录。
+- [ ] 模型配置已由管理员配置真实 OpenAI 兼容 `base_url/model/api_key`（Key 显示掩码、连通性测试通过）；如无真实 Key，明确降级/演示预案，但不伪造通过。
+- [ ] Docker Compose 服务 healthy；前端深链刷新/SSE（聊天 + Agent 审批等待）通过 Nginx 正常。
+- [ ] 核心演示脚本（UC-01～UC-08）预演通过并留存记录/截图；登录、消息、工作台回复、Agent `@this` 分析、审批确认/取消、管理员审计可见。
+- [ ] 日志/监控/审计检查；备份/重置方案明确；回滚方案（镜像/提交/迁移）明确。
+- [ ] 验收角色、模块 owner、前端负责人签核；遗留问题与豁免清单归档。
+
+---
+
+## 8. 职责与签核
+
+| 角色 | 门禁职责 | 签署产物 |
+|---|---|---|
+| 模块 owner（core/workbench/agent/前端） | 完成对应实现与测试；自检 PR 清单；提供验证命令/截图/迁移/契约证据 | PR 检查表、里程碑交付说明 |
+| 验收与合并角色 | 审核门禁清单与证据；运行/抽查 E2E、安全、迁移、契约检查；把关合并；维护缺陷/豁免/验收记录 | 门禁放行记录、缺陷/豁免台账、最终验收报告 |
+| 全体评审（G0） | 评审需求/领域/UI/DB/OpenAPI/技术/约束/门禁并签字确认默认决策 | 评审记录（PR comment/会议纪要/文档签字） |
+
+### PR 自检清单（模板，提交 PR 时复制并勾选）
+
+```
+- [ ] 关联需求/规则：FR-___ / BR-___ / UC-___
+- [ ] 涉及模块与文档更新：docs/openapi.yaml / api-design.md / database-design.md / ui-design.md / design-tokens.json / technical-design.md（如涉及）
+- [ ] 未修改 prototype/；未复制原型代码/样式；未新增未审批依赖
+- [ ] 后端：mvn -B verify 通过（单测/ArchUnit/集成）；新增迁移可在空库执行
+- [ ] 前端：npm run lint / typecheck / test:unit / build 通过；关键页面状态与文案符合 ui-design；附截图/录屏
+- [ ] 契约：接口与 docs/openapi.yaml 一致；SSE 事件类型/payload 符合 api-design.md
+- [ ] 安全/权限：服务端校验；无密钥/正文/私有推理泄露；审计完整；幂等/审批规则覆盖
+- [ ] 测试：新增/修改测试覆盖变更；未跳过测试（如有写明原因/批准）
+- [ ] 风险/回滚/豁免（如有）说明
+```
+
+---
+
+## 9. 当前状态与进入 M0 的前置事项
+
+- 步骤 1～7 文档均已完成；**G0 待团队评审/签字**（评审时重点确认：技术方案 TD-01～TD-10、OpenAPI API-01～API-05、领域模型 D-01～D-10、UI 设计 A-01～A-10）。
+- 已有验证基线：`backend` `mvn -B -DskipTests package` 通过；`frontend` `npm install && npm run build` 通过；OpenAPI YAML/refs 校验通过；SQL 表/列/FK/INSERT 结构校验通过（真实 MySQL 导入待 G1 执行）。
+- **进入 M0 前必须补齐**（对应 G1）：
+  1. 将 `database/01_schema.sql` 转为 Flyway `V1__baseline.sql`（去掉 CREATE DATABASE/USE/DROP）并在真实 MySQL 8 验证迁移 + seed 导入；
+  2. 后端落地 `astra-common` 统一响应/错误码/`CurrentUser`、`astra-app` 安全/异常基线、ArchUnit 测试与首个单测/集成测试；
+  3. 前端配置 ESLint/Prettier（按需）、tokens 完整映射、路由/外壳/登录占位、Vitest 配置与首个测试；
+  4. 配置 Playwright E2E 骨架、OpenAPI 契约校验脚本、Docker Compose + Dockerfile + `.env.example`；
+  5. 建立 PR 模板、分支保护/CI 流水线（按平台选择），将上述命令登记到 `AGENTS.md`/README。
+- 通过 G1 后按 M1→M2→M3→M4 推进，每阶段按本文件门禁执行；任何范围/接口/表结构/技术栈变更先更新对应文档并评审。
