@@ -1,0 +1,445 @@
+{
+  "$meta": {
+    "name": "Astra Design Tokens",
+    "version": "1.0.0",
+    "status": "draft-for-review",
+    "date": "2026-12-27",
+    "basis": "fusion.css / fusion-work.css / assistant.css（冻结原型，仅作参考）",
+    "companion": "docs/ui-design.md",
+    "units": "px",
+    "rules": [
+      "所有颜色、字体、间距、圆角、阴影优先引用本文件 token，不在页面中写裸值",
+      "标注 source=prototype 的取值来自原型 CSS；source=new 为正式版新增并需评审",
+      "业务状态到标签 tone 的映射见 statusMap，前端不得自行发明状态色"
+    ]
+  },
+
+  "color": {
+    "bg": {
+      "page": { "value": "#F2F4F8", "source": "prototype", "note": "--bg 页面画布/系统管理外层底色" },
+      "canvas": { "value": "#FFFFFF", "source": "prototype", "note": "主内容区白底（v3 满屏布局）" },
+      "card": { "value": "#FFFFFF", "source": "prototype", "note": "--card 卡片" },
+      "subtle": { "value": "#F8FAFC", "source": "prototype", "note": "--card-2 次级块/表头浅底" },
+      "side": { "value": "#F7F8FA", "source": "prototype", "note": "--side-bg 二级侧栏、会话列表、后台导航" },
+      "rail": { "value": "#ECF2FA", "source": "prototype", "note": "--rail-bg 主导航侧栏" },
+      "hover": { "value": "#F4F7FB", "source": "prototype", "note": "按钮/通用 hover" },
+      "hoverRow": { "value": "#F5F9FF", "source": "prototype", "note": "列表行 hover" },
+      "selected": { "value": "#E1ECFC", "source": "prototype", "note": "会话列表选中项" },
+      "selectedSoft": { "value": "#EBF2FF", "source": "prototype", "note": "--primary-soft 浅主色选中/标签底" },
+      "input": { "value": "#FFFFFF", "source": "prototype", "note": "输入控件默认底" },
+      "inputSubtle": { "value": "#FAFBFD", "source": "prototype", "note": "浅底输入框/文本域默认底" },
+      "search": { "value": "#F4F5F7", "source": "prototype", "note": "工作台大搜索框默认底" },
+      "tableHead": { "value": "#FAFBFD", "source": "prototype", "note": "表头/表尾浅底" },
+      "footer": { "value": "#FAFBFD", "source": "prototype", "note": "弹窗底部操作栏、分页栏" },
+      "infoTint": { "value": "#F0F6FF", "source": "prototype", "note": "当前进展块、摘要高亮块" },
+      "aiTint": { "value": "#F1F9F9", "source": "prototype", "note": "AI 相关浅底（总结卡/弹窗轻色块）" },
+      "warnTint": { "value": "#FFF5DF", "source": "prototype", "note": "警示条底色（.aw-warning）" },
+      "warnSoft": { "value": "#FDF2DF", "source": "prototype", "note": "--warn-soft 警告标签底" },
+      "toast": { "value": "#1D283A", "source": "prototype", "note": "Toast 底" },
+      "selection": { "value": "#CFE0FF", "source": "prototype", "note": "文本选区" },
+      "scrollbar": { "value": "#CBD5E3", "source": "prototype", "note": "滚动条滑块" },
+      "skeleton": { "value": "#EEF2F7", "source": "new", "note": "加载骨架块" },
+      "disabled": { "value": "#F5F6F8", "source": "prototype", "note": "禁用输入框底" },
+      "tagNeutral": { "value": "#EEF1F6", "source": "prototype", "note": "中性标签/胶囊底" },
+      "cite": { "value": "#EAF0F9", "source": "prototype", "note": "编号引用 chip 默认底" }
+    },
+    "text": {
+      "primary": { "value": "#182132", "source": "prototype", "note": "--ink 正文/标题" },
+      "secondary": { "value": "#3A4658", "source": "prototype", "note": "--ink-2 次级正文" },
+      "tertiary": { "value": "#5B6779", "source": "prototype", "note": "--muted 辅助说明/元信息" },
+      "placeholder": { "value": "#7C8899", "source": "prototype", "note": "--muted-2 占位符" },
+      "disabled": { "value": "#9AA6B8", "source": "prototype", "note": "禁用文字/链接" },
+      "inverse": { "value": "#FFFFFF", "source": "prototype", "note": "深色/主色底上的文字" },
+      "link": { "value": "#1B63E0", "source": "prototype", "note": "链接/可点文本" },
+      "onPrimarySoft": { "value": "#174EA6", "source": "prototype", "note": "浅主色底上的深蓝文字" },
+      "onNeutralSoft": { "value": "#4F5B6E", "source": "prototype", "note": "中性浅底上的文字" }
+    },
+    "border": {
+      "default": { "value": "#E3E8EF", "source": "prototype", "note": "--line 默认分割线/边框" },
+      "subtle": { "value": "#EEF1F6", "source": "prototype", "note": "--line-2 弱分割线" },
+      "strong": { "value": "#CDD7E6", "source": "prototype", "note": "hover 边框" },
+      "cite": { "value": "#D9E1EE", "source": "prototype", "note": "编号 chip 边框" },
+      "side": { "value": "#D9E3F0", "source": "prototype", "note": "侧栏右边框" },
+      "ai": { "value": "#CBE7E8", "source": "prototype", "note": "AI 按钮/卡片边框" },
+      "warn": { "value": "#F0DCB6", "source": "prototype", "note": "警告条/缺项边框" },
+      "dangerSoft": { "value": "#EBC4BE", "source": "prototype", "note": "危险幽灵按钮边框" },
+      "focus": { "value": "#1B63E0", "source": "prototype", "note": "焦点描边" }
+    },
+    "focus": {
+      "ring": { "value": "rgba(27, 99, 224, 0.14)", "source": "prototype", "note": "通用 focus 外环（3px）" },
+      "ringSoft": { "value": "rgba(27, 99, 224, 0.12)", "source": "prototype", "note": "输入框 focus 外环（3px）" }
+    },
+    "brand": {
+      "primary": { "value": "#1B63E0", "source": "prototype", "note": "--primary 主色" },
+      "primaryHover": { "value": "#1552BD", "source": "prototype", "note": "--primary-600 主色 hover" },
+      "primarySoft": { "value": "#EBF2FF", "source": "prototype", "note": "--primary-soft" },
+      "primarySoftHover": { "value": "#DCE8FF", "source": "prototype", "note": "浅主色按钮 hover" },
+      "onPrimary": { "value": "#FFFFFF", "source": "prototype", "note": "主色底文字" }
+    },
+    "ai": {
+      "base": { "value": "#0E7C86", "source": "prototype", "note": "--ai AI 识别色" },
+      "hover": { "value": "#0B6670", "source": "prototype", "note": "--ai-600" },
+      "soft": { "value": "#E6F5F5", "source": "prototype", "note": "--ai-soft" },
+      "softHover": { "value": "#D8EEEF", "source": "prototype", "note": "AI 按钮 hover" },
+      "border": { "value": "#CBE7E8", "source": "prototype", "note": "AI 卡片/按钮边框" },
+      "orbFrom": { "value": "#1B63E0", "source": "prototype", "note": "AI 徽标渐变起点" },
+      "orbTo": { "value": "#0E9AA7", "source": "prototype", "note": "AI 徽标渐变终点" }
+    },
+    "status": {
+      "ok": { "base": "#146643", "soft": "#E7F5EE", "border": "#CFE8DB" },
+      "warn": { "base": "#855000", "soft": "#FDF2DF", "border": "#F0DCB6" },
+      "danger": { "base": "#A8342A", "soft": "#FCECEA", "border": "#F1C9C4" },
+      "dangerSolid": { "value": "#C0392B", "hover": "#A93226", "note": "危险实心按钮" },
+      "info": { "base": "#12588F", "soft": "#E8F2FB", "border": "#D6E0F5" },
+      "violet": { "base": "#4E45B8", "soft": "#EFEDFC", "border": "#E2DEF8" },
+      "neutral": { "base": "#4F5B6E", "soft": "#EEF1F6", "border": "#E3E8EF" },
+      "primary": { "base": "#1B63E0", "soft": "#EBF2FF", "fg": "#174EA6", "border": "#C4D6F5" }
+    },
+    "avatar": {
+      "blue": "#2B6BE4",
+      "teal": "#0B6B75",
+      "violet": "#5B4BD1",
+      "amber": "#9A5B00",
+      "green": "#177347",
+      "rose": "#B23A5C",
+      "slate": "#52627A",
+      "cyan": "#15719E"
+    },
+    "roleTag": {
+      "frontline": { "bg": "#EBF2FF", "fg": "#174EA6" },
+      "ops": { "bg": "#E6F5F5", "fg": "#0B6670" },
+      "manager": { "bg": "#EFEDFC", "fg": "#4E45B8" },
+      "admin": { "bg": "#EEF2F8", "fg": "#3F4C61" }
+    },
+    "person": {
+      "frontline": "#1D4FBF",
+      "ops": "#0B6B75",
+      "manager": "#5646BE",
+      "admin": "#3F4C61"
+    },
+    "message": {
+      "meFrom": { "value": "#2B70E8", "source": "prototype" },
+      "meTo": { "value": "#1B63E0", "source": "prototype" },
+      "otherBg": { "value": "#F4F6FA", "source": "prototype" },
+      "dateSepBg": { "value": "#E7EDF5", "source": "prototype" },
+      "anchorBg": { "value": "#F0F5FF", "source": "prototype" },
+      "anchorBorder": { "value": "#709BEE", "source": "prototype" },
+      "quoteBorderOnOther": { "value": "rgba(120, 140, 170, 0.6)", "source": "prototype" },
+      "quoteBorderOnMe": { "value": "rgba(255, 255, 255, 0.7)", "source": "prototype" }
+    },
+    "overlay": {
+      "mask": { "value": "rgba(15, 23, 42, 0.42)", "source": "prototype", "note": "通用弹窗遮罩" },
+      "chat": { "value": "rgba(15, 23, 42, 0.46)", "source": "prototype", "note": "会话弹窗遮罩" }
+    },
+    "badge": {
+      "countBg": { "value": "#C9362B", "source": "prototype", "note": "导航角标/@我 红点" },
+      "countFg": { "value": "#FFFFFF", "source": "prototype" }
+    }
+  },
+
+  "font": {
+    "family": {
+      "sans": { "value": "\"Microsoft YaHei\", \"PingFang SC\", \"Segoe UI\", system-ui, -apple-system, sans-serif", "source": "prototype" },
+      "mono": { "value": "\"Consolas\", \"SFMono-Regular\", ui-monospace, monospace", "source": "prototype" }
+    },
+    "size": {
+      "11": 11,
+      "11.5": 11.5,
+      "12": 12,
+      "12.5": 12.5,
+      "13": 13,
+      "13.5": 13.5,
+      "14": 14,
+      "15": 15,
+      "16": 16,
+      "17": 17,
+      "18": 18,
+      "19": 19,
+      "20": 20,
+      "22": 22,
+      "24": 24,
+      "28": 28,
+      "34": 34
+    },
+    "weight": {
+      "regular": 400,
+      "medium": 500,
+      "semibold": 600,
+      "bold": 700
+    },
+    "lineHeight": {
+      "tight": 1.25,
+      "snug": 1.35,
+      "normal": 1.5,
+      "relaxed": 1.6,
+      "loose": 1.7,
+      "answer": 1.75
+    },
+    "letterSpacing": {
+      "normal": "0",
+      "title": "0.01em",
+      "caps": "0.04em"
+    }
+  },
+
+  "type": {
+    "pageTitle": { "fontSize": 20, "lineHeight": 1.3, "fontWeight": 600, "color": "color.text.primary", "note": "页面主标题（规范统一：原型局部 400，正式版统一 600）" },
+    "detailTitle": { "fontSize": 22, "lineHeight": 1.35, "fontWeight": 600, "color": "color.text.primary", "note": "事件详情标题" },
+    "sectionTitle": { "fontSize": 16, "lineHeight": 1.4, "fontWeight": 600, "color": "color.text.primary", "note": "详情分区标题/当前进展摘要" },
+    "cardTitle": { "fontSize": 14, "lineHeight": 1.45, "fontWeight": 600, "color": "color.text.primary", "note": "卡片/弹窗区块标题" },
+    "body": { "fontSize": 14, "lineHeight": 1.6, "fontWeight": 400, "color": "color.text.primary" },
+    "bodyStrong": { "fontSize": 14, "lineHeight": 1.6, "fontWeight": 600, "color": "color.text.primary" },
+    "bodySm": { "fontSize": 13, "lineHeight": 1.6, "fontWeight": 400, "color": "color.text.primary" },
+    "answer": { "fontSize": 14, "lineHeight": 1.75, "fontWeight": 400, "color": "color.text.primary", "note": "Agent 回答正文/长文阅读" },
+    "table": { "fontSize": 12.5, "lineHeight": 1.55, "fontWeight": 400, "color": "color.text.secondary" },
+    "tableHead": { "fontSize": 11.5, "lineHeight": 1.5, "fontWeight": 600, "color": "color.text.tertiary" },
+    "meta": { "fontSize": 12, "lineHeight": 1.55, "fontWeight": 400, "color": "color.text.tertiary" },
+    "caption": { "fontSize": 11.5, "lineHeight": 1.5, "fontWeight": 500, "color": "color.text.tertiary" },
+    "tag": { "fontSize": 11.5, "lineHeight": 1.1, "fontWeight": 500 },
+    "button": { "fontSize": 13, "lineHeight": 1.2, "fontWeight": 500 },
+    "buttonSm": { "fontSize": 12, "lineHeight": 1.2, "fontWeight": 500 },
+    "code": { "fontSize": 12, "lineHeight": 1.5, "fontWeight": 400, "fontFamily": "mono", "color": "color.text.tertiary" },
+    "metric": { "fontSize": 19, "lineHeight": 1.2, "fontWeight": 700, "fontFeature": "tnum", "color": "color.text.primary" },
+    "kpi": { "fontSize": 34, "lineHeight": 1.12, "fontWeight": 700, "fontFeature": "tnum", "color": "color.text.primary", "note": "P1 看板指标" }
+  },
+
+  "space": {
+    "2": 2,
+    "4": 4,
+    "6": 6,
+    "8": 8,
+    "10": 10,
+    "12": 12,
+    "14": 14,
+    "16": 16,
+    "18": 18,
+    "20": 20,
+    "24": 24,
+    "28": 28,
+    "32": 32,
+    "40": 40,
+    "48": 48,
+    "64": 64
+  },
+
+  "radius": {
+    "xs": 6,
+    "sm": 8,
+    "md": 10,
+    "lg": 12,
+    "xl": 14,
+    "2xl": 18,
+    "pill": 999,
+    "semantic": {
+      "button": 8,
+      "buttonSm": 7,
+      "input": 8,
+      "search": 10,
+      "card": 12,
+      "adminCard": 14,
+      "modal": 14,
+      "agentModal": 16,
+      "chatModal": 14,
+      "bubble": "4px 12px 12px 12px（己方镜像）",
+      "cite": 6,
+      "avatar": 999,
+      "avatarGroup": 10
+    }
+  },
+
+  "size": {
+    "control": { "sm": 28, "md": 34, "lg": 38, "xl": 42, "touch": 40 },
+    "button": { "sm": 28, "md": 34, "lg": 40 },
+    "iconButton": { "default": 30, "touch": 40, "modalMin": 34 },
+    "input": { "height": 38 },
+    "select": { "height": 34, "heightLg": 38 },
+    "search": { "height": 34, "heightLg": 38, "workbench": 42 },
+    "textarea": { "minHeight": 46, "agentMin": 60, "agentMax": 168 },
+    "switch": { "width": 38, "height": 22, "knob": 18 },
+    "tag": { "height": 21 },
+    "chip": { "height": 26, "filterHeight": 25 },
+    "avatar": { "xs": 22, "sm": 28, "md": 38, "lg": 44, "xl": 64 },
+    "modal": {
+      "xs": 420,
+      "sm": 580,
+      "md": 680,
+      "source": 720,
+      "agent": 860,
+      "lg": 880,
+      "xl": 940,
+      "agentHeight": "min(86dvh, 820px)"
+    },
+    "agent": { "historyPane": 232, "header": 56, "composer": 112 },
+    "pagination": { "button": 32 },
+    "table": { "header": 36, "row": 42, "rowCompact": 36 },
+    "rail": { "item": 42, "badge": 18 },
+    "statCard": { "iconBox": 34, "metric": 19 },
+    "emptyIcon": 52,
+    "focusRing": 3
+  },
+
+  "layout": {
+    "rail": { "width": 212, "collapsed": 72, "mobileBottom": 62 },
+    "workbenchSide": 224,
+    "directorySide": 236,
+    "adminNav": 212,
+    "msgListMin": 240,
+    "msgListMax": 310,
+    "pagePadX": 18,
+    "pagePadXDetail": 22,
+    "pagePadXCompact": 12,
+    "pagePadBottom": 28,
+    "pageHeadMinHeight": 54,
+    "cardPad": 16,
+    "adminCardPad": 18,
+    "sectionGap": 12,
+    "readingMax": 860,
+    "formMax": 1120,
+    "historyMaxWidth": 330,
+    "infoPopWidth": 330
+  },
+
+  "shadow": {
+    "xs": "0 1px 2px rgba(24, 33, 50, 0.05)",
+    "sm": "0 1px 2px rgba(24, 33, 50, 0.04), 0 8px 24px rgba(24, 33, 50, 0.05)",
+    "pop": "0 18px 44px rgba(15, 23, 42, 0.18)",
+    "popSoft": "0 18px 44px rgba(24, 33, 50, 0.16)",
+    "modal": "0 24px 60px rgba(15, 23, 42, 0.25)",
+    "agent": "0 28px 70px rgba(15, 23, 42, 0.30)",
+    "toast": "0 12px 30px rgba(15, 23, 42, 0.28)",
+    "buttonPrimary": "0 2px 6px rgba(27, 99, 224, 0.22)",
+    "buttonDanger": "0 2px 6px rgba(192, 57, 43, 0.22)",
+    "railActive": "0 2px 8px rgba(27, 99, 224, 0.14)",
+    "composer": "0 10px 32px rgba(24, 33, 50, 0.08)",
+    "agentButton": "0 4px 12px rgba(14, 124, 134, 0.20)"
+  },
+
+  "borderWidth": {
+    "hairline": 1,
+    "focus": 2,
+    "accent": 3
+  },
+
+  "motion": {
+    "duration": { "fast": "150ms", "base": "180ms", "slow": "240ms", "toast": "2800ms" },
+    "easing": {
+      "standard": "ease",
+      "enter": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+      "exit": "ease-in"
+    },
+    "reducedMotion": "prefers-reduced-motion: reduce 时移除位移动画，仅保留即时显隐"
+  },
+
+  "zIndex": {
+    "dropdown": 80,
+    "agent": 95,
+    "modal": 100,
+    "nested": 105,
+    "confirm": 110,
+    "toast": 120,
+    "nav": 60
+  },
+
+  "breakpoint": {
+    "mobile": 520,
+    "narrow": 768,
+    "tablet": 900,
+    "compact": 1024,
+    "desktop": 1280,
+    "wide": 1440,
+    "designBase": 1440,
+    "note": "1440×900 为 Figma 设计基准；≥1024 为 P0 验收重点；更窄按 §2.4.6 降级"
+  },
+
+  "tone": {
+    "ok": { "bg": "#E7F5EE", "fg": "#146643" },
+    "info": { "bg": "#E8F2FB", "fg": "#12588F" },
+    "warn": { "bg": "#FDF2DF", "fg": "#855000" },
+    "danger": { "bg": "#FCECEA", "fg": "#A8342A" },
+    "primary": { "bg": "#EBF2FF", "fg": "#174EA6" },
+    "muted": { "bg": "#EEF1F6", "fg": "#4F5B6E" },
+    "violet": { "bg": "#EFEDFC", "fg": "#4E45B8" },
+    "ai": { "bg": "#E6F5F5", "fg": "#0B6670" }
+  },
+
+  "statusMap": {
+    "question": {
+      "UNCLAIMED": "warn",
+      "OPEN": "info",
+      "REPLIED": "primary",
+      "CONFIRMED": "info",
+      "RESOLVED": "ok",
+      "REOPENED": "danger",
+      "PARTIAL": "warn"
+    },
+    "task": {
+      "UNCONFIRMED": "warn",
+      "ASSIGNED": "info",
+      "COMPLETED": "ok"
+    },
+    "account": {
+      "ACTIVE": "ok",
+      "DISABLED": "muted"
+    },
+    "roleTag": {
+      "FRONTLINE": "frontline",
+      "OPS": "ops",
+      "MANAGER": "manager",
+      "ADMIN": "admin"
+    },
+    "agentRun": {
+      "RUNNING": "primary",
+      "WAITING_APPROVAL": "warn",
+      "SUCCEEDED": "ok",
+      "FAILED": "danger",
+      "CANCELLED": "muted",
+      "TIMEOUT": "warn"
+    },
+    "toolCall": {
+      "PROPOSED": "muted",
+      "PENDING_APPROVAL": "warn",
+      "APPROVED": "primary",
+      "REJECTED": "muted",
+      "EXECUTING": "info",
+      "SUCCEEDED": "ok",
+      "FAILED": "danger",
+      "CANCELLED": "muted"
+    },
+    "auditResult": {
+      "SUCCESS": "ok",
+      "FAILED": "danger",
+      "DENIED": "warn"
+    }
+  },
+
+  "dataLimits": {
+    "workbenchPageSize": 6,
+    "messagePageSize": 30,
+    "sourceContextBefore": 6,
+    "sourceContextAfter": 6,
+    "userTablePageSize": 20,
+    "skillListMaxPerPage": 20,
+    "auditPageSize": 20,
+    "auditPageSizeOptions": [20, 50],
+    "agentInputMaxLength": 500,
+    "replyDraftMaxLength": 2000,
+    "quoteEvidenceMax": 5,
+    "personalTodoTextMaxLength": 80,
+    "skillNameMaxLength": 20,
+    "skillDescriptionMaxLength": 100,
+    "skillPromptMaxLength": 4000,
+    "approvalTtlSeconds": 600,
+    "modelDefaults": {
+      "temperature": { "min": 0, "max": 2, "step": 0.1, "default": 0.3 },
+      "maxTokens": { "min": 1, "max": 32768, "default": 2048 },
+      "timeoutSeconds": { "min": 1, "max": 600, "default": 55 }
+    },
+    "tools": [
+      { "name": "analyze_event", "label": "事件分析", "mode": "read" },
+      { "name": "summarize_conversation", "label": "会话摘要", "mode": "read" },
+      { "name": "draft_reply", "label": "回复草拟", "mode": "read" },
+      { "name": "create_question", "label": "创建问题单", "mode": "write" },
+      { "name": "create_task", "label": "创建任务", "mode": "write" }
+    ]
+  }
+}

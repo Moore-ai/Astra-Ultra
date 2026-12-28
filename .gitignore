@@ -1,0 +1,8 @@
+.playwright-cli/
+node_modules/
+dist/
+target/
+.idea/
+*.iml
+*.log
+.DS_Store
