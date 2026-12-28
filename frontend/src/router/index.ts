@@ -55,7 +55,11 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
       section('/work', '工作台', 'business'),
       section('/work/:itemType(event|question)/:itemId(\\d+)', '工作台详情', 'business'),
       { path: '/messages', component: MessagesView, meta: { area: 'business', title: '消息' } },
-      section('/directory', '通讯录', 'business'),
+      {
+        path: '/directory',
+        component: () => import('../views/DirectoryView.vue'),
+        meta: { title: '通讯录', area: 'business' },
+      },
       section('/review', '工作回顾', 'manager'),
       section('/dashboard', '数据看板', 'manager'),
       { path: '/admin', redirect: '/admin/users' },

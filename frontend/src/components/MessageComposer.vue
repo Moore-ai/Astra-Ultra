@@ -1,0 +1,482 @@
+<script setup lang="ts">
+import { computed, inject, nextTick, ref, watch } from 'vue'
+import type { components } from '../api/generated'
+import { ApiError } from '../api/client'
+import { createIdempotencyKey, sendMessage } from '../api/send'
+import { useAuth } from '../stores/auth'
+
+type Schemas = components['schemas']
+type ConversationDetail = Schemas['ConversationDetail']
+type Message = Schemas['Message']
+type SendMessageRequest = Schemas['SendMessageRequest']
+
+const props = withDefaults(
+  defineProps<{
+    conversation: ConversationDetail
+    quote?: Message | null
+    readonly?: boolean
+  }>(),
+  { quote: null, readonly: false },
+)
+
+const emit = defineEmits<{
+  sent: [message: Message]
+  clearQuote: []
+}>()
+
+type DraftState = {
+  content: string
+  mentionedUserIds: number[]
+}
+
+const auth = useAuth()
+const textarea = ref<HTMLTextAreaElement>()
+const content = ref('')
+const mentionedUserIds = ref<number[]>([])
+const showMentionMenu = ref(false)
+const mentionQuery = ref('')
+const mentionStart = ref<number | null>(null)
+const activeMentionIndex = ref(0)
+const errorMessage = ref('')
+const validationMessage = ref('')
+const sending = ref(false)
+const drafts = inject<Map<string, DraftState>>('messageDrafts', new Map<string, DraftState>())
+let idempotencyKey = ''
+let idempotencyFingerprint = ''
+
+const draftKey = computed(() => `${auth.user?.id ?? 'anonymous'}:${props.conversation.id}`)
+const candidates = computed(() => {
+  const query = mentionQuery.value.trim().toLocaleLowerCase()
+  return props.conversation.members.filter((member) => {
+    if (member.status !== 'ACTIVE' || member.id === auth.user?.id) return false
+    if (!query) return true
+    return `${member.name} ${member.position}`.toLocaleLowerCase().includes(query)
+  })
+})
+
+function persistDraft() {
+  drafts.set(draftKey.value, {
+    content: content.value,
+    mentionedUserIds: [...mentionedUserIds.value],
+  })
+}
+
+function restoreDraft() {
+  const draft = drafts.get(draftKey.value)
+  content.value = draft?.content ?? ''
+  mentionedUserIds.value = draft ? [...draft.mentionedUserIds] : []
+  errorMessage.value = ''
+  validationMessage.value = ''
+  showMentionMenu.value = false
+  mentionStart.value = null
+  activeMentionIndex.value = 0
+  idempotencyKey = ''
+  idempotencyFingerprint = ''
+}
+
+watch([() => props.conversation.id, () => auth.user?.id], restoreDraft, { immediate: true })
+watch([content, mentionedUserIds], persistDraft, { deep: true })
+
+function updateMentionMenu() {
+  const cursor = textarea.value?.selectionStart ?? content.value.length
+  const beforeCursor = content.value.slice(0, cursor)
+  const match = beforeCursor.match(/(^|\s)@([^\s@]*)$/u)
+  if (!match) {
+    showMentionMenu.value = false
+    mentionStart.value = null
+    return
+  }
+
+  mentionStart.value = cursor - match[2].length - 1
+  mentionQuery.value = match[2]
+  activeMentionIndex.value = 0
+  showMentionMenu.value = true
+}
+
+function onInput(event: Event) {
+  content.value = (event.target as HTMLTextAreaElement).value
+  validationMessage.value = ''
+  updateMentionMenu()
+}
+
+function openMentionMenu() {
+  const cursor = textarea.value?.selectionStart ?? content.value.length
+  mentionStart.value = cursor
+  mentionQuery.value = ''
+  activeMentionIndex.value = 0
+  showMentionMenu.value = true
+  nextTick(() => textarea.value?.focus())
+}
+
+function chooseMention(member: Schemas['UserSummary']) {
+  const cursor = textarea.value?.selectionStart ?? content.value.length
+  const start = mentionStart.value ?? cursor
+  const before = content.value.slice(0, start)
+  const after = content.value.slice(cursor)
+  const inserted = `@${member.name} `
+  content.value = before + inserted + after
+  if (!mentionedUserIds.value.includes(member.id)) mentionedUserIds.value.push(member.id)
+  showMentionMenu.value = false
+  mentionStart.value = null
+  mentionQuery.value = ''
+  persistDraft()
+  nextTick(() => {
+    const position = before.length + inserted.length
+    textarea.value?.focus()
+    textarea.value?.setSelectionRange(position, position)
+  })
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (showMentionMenu.value && candidates.value.length) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      activeMentionIndex.value = (activeMentionIndex.value + 1) % candidates.value.length
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      activeMentionIndex.value =
+        (activeMentionIndex.value - 1 + candidates.value.length) % candidates.value.length
+      return
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      chooseMention(candidates.value[activeMentionIndex.value])
+      return
+    }
+  }
+
+  if (event.key === 'Escape') {
+    if (showMentionMenu.value) {
+      event.preventDefault()
+      showMentionMenu.value = false
+      return
+    }
+    if (!content.value.trim() && props.quote) {
+      event.preventDefault()
+      emit('clearQuote')
+      return
+    }
+  }
+
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault()
+    void submit()
+  }
+}
+
+function removeQuote() {
+  emit('clearQuote')
+  nextTick(() => textarea.value?.focus())
+}
+
+function readableFailure(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) return '发送失败，当前账号不能在该会话发送消息。'
+    if (error.status === 409) return '发送失败，消息参数已变化，请检查后重试。'
+    if (error.status === 401) return '发送失败，登录状态已过期。'
+  }
+  return '发送失败，内容已保留，请重试。'
+}
+
+function currentMentionIds(value: string): number[] {
+  return mentionedUserIds.value.filter((id) => {
+    const member = props.conversation.members.find((item) => item.id === id)
+    return member ? value.includes(`@${member.name}`) : false
+  })
+}
+
+function messageFingerprint(payload: SendMessageRequest): string {
+  return JSON.stringify({
+    content: payload.content,
+    replyToMessageId: payload.replyToMessageId ?? null,
+    mentionedUserIds: payload.mentionedUserIds ?? [],
+  })
+}
+
+async function submit() {
+  validationMessage.value = ''
+  if (sending.value || props.readonly) return
+
+  const trimmed = content.value.trim()
+  if (!trimmed) {
+    validationMessage.value = '请输入消息内容。'
+    nextTick(() => textarea.value?.focus())
+    return
+  }
+  if (Array.from(trimmed).length > 2000) {
+    validationMessage.value = '消息不能超过 2000 字。'
+    nextTick(() => textarea.value?.focus())
+    return
+  }
+
+  const mentionIds = currentMentionIds(trimmed)
+  const payload: SendMessageRequest = {
+    content: trimmed,
+    ...(props.quote ? { replyToMessageId: props.quote.id } : {}),
+    ...(mentionIds.length ? { mentionedUserIds: mentionIds } : {}),
+  }
+  const fingerprint = messageFingerprint(payload)
+  if (!idempotencyKey || idempotencyFingerprint !== fingerprint) {
+    idempotencyKey = createIdempotencyKey()
+    idempotencyFingerprint = fingerprint
+  }
+
+  sending.value = true
+  showMentionMenu.value = false
+  errorMessage.value = ''
+  try {
+    const result = await sendMessage(auth.token, props.conversation.id, payload, idempotencyKey)
+    emit('sent', result.message)
+    content.value = ''
+    mentionedUserIds.value = []
+    persistDraft()
+    emit('clearQuote')
+    idempotencyKey = ''
+    idempotencyFingerprint = ''
+  } catch (error) {
+    errorMessage.value = readableFailure(error)
+  } finally {
+    sending.value = false
+  }
+}
+</script>
+
+<template>
+  <section class="message-composer" :aria-busy="sending">
+    <div v-if="quote" class="quote-bar">
+      <span>回复 {{ quote.senderName }}：{{ quote.content.slice(0, 40) }}</span>
+      <button type="button" aria-label="取消引用" title="取消引用" @click="removeQuote">×</button>
+    </div>
+
+    <div v-if="errorMessage" class="composer-error" role="alert">
+      <span>{{ errorMessage }}</span>
+      <button type="button" @click="submit" :disabled="sending">重试</button>
+    </div>
+    <p v-if="validationMessage" class="composer-validation" role="alert">{{ validationMessage }}</p>
+
+    <div v-if="readonly" class="readonly-bar" role="status">🔒 当前为只读状态，不能在该会话发送消息。</div>
+    <div v-else class="composer-row">
+      <div class="textarea-wrap">
+        <textarea
+          ref="textarea"
+          :value="content"
+          rows="2"
+          maxlength="2000"
+          placeholder="输入消息，Ctrl + Enter 发送…"
+          :disabled="sending"
+          @input="onInput"
+          @keydown="onKeydown"
+        />
+        <div v-if="showMentionMenu" class="mention-menu" role="listbox" aria-label="会话成员">
+          <button
+            v-for="(member, index) in candidates"
+            :key="member.id"
+            type="button"
+            role="option"
+            :aria-selected="index === activeMentionIndex"
+            @mousedown.prevent
+            @click="chooseMention(member)"
+          >
+            <span class="member-avatar">{{ member.name.slice(0, 1) }}</span>
+            <span>{{ member.name }}<small> · {{ member.position }}</small></span>
+          </button>
+          <p v-if="!candidates.length">没有匹配的成员</p>
+        </div>
+      </div>
+      <div class="composer-actions">
+        <button
+          type="button"
+          class="mention-button"
+          aria-label="提及成员"
+          title="提及成员"
+          :disabled="sending"
+          @click="openMentionMenu"
+        >
+          @
+        </button>
+        <button type="button" class="primary send-button" :disabled="sending" @click="submit">
+          {{ sending ? '发送中…' : '发送' }}
+        </button>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.message-composer {
+  position: relative;
+  padding: var(--space-10) var(--space-18);
+  border-top: 1px solid var(--color-border-default);
+  background: var(--color-bg-canvas);
+}
+.quote-bar,
+.composer-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  min-height: 34px;
+  margin-bottom: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-12-5);
+}
+.quote-bar {
+  background: var(--color-bg-cite);
+  color: var(--color-text-secondary);
+}
+.quote-bar span,
+.composer-error span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quote-bar button {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-18);
+}
+.composer-error {
+  border-color: var(--color-border-danger-soft);
+  background: var(--color-status-danger-soft);
+  color: var(--color-status-danger-base);
+}
+.composer-error button {
+  flex: none;
+  color: var(--color-status-danger-base);
+  font-size: var(--font-size-12-5);
+  text-decoration: underline;
+}
+.composer-validation {
+  margin: 0 0 var(--space-6);
+  color: var(--color-status-danger-base);
+  font-size: var(--font-size-12-5);
+}
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-10);
+}
+.textarea-wrap {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+textarea {
+  display: block;
+  width: 100%;
+  min-height: var(--size-textarea-min-height);
+  max-height: 140px;
+  resize: vertical;
+  padding: var(--space-8) var(--space-10);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-semantic-input);
+  background: var(--color-bg-input-subtle);
+  color: var(--color-text-primary);
+  font: inherit;
+  line-height: var(--font-line-height-normal);
+}
+textarea:focus {
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 var(--size-focus-ring) var(--color-focus-ring);
+  outline: none;
+}
+textarea::placeholder {
+  color: var(--color-text-placeholder);
+}
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex: none;
+}
+.mention-button {
+  width: var(--size-icon-button-touch);
+  height: var(--size-icon-button-touch);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-brand-primary);
+  font-size: var(--font-size-18);
+  font-weight: var(--font-weight-semibold);
+}
+.mention-button:not(:disabled):hover {
+  background: var(--color-brand-primary-soft);
+}
+.send-button {
+  min-height: var(--size-button-lg);
+  padding-inline: var(--space-16);
+  white-space: nowrap;
+}
+.mention-menu {
+  position: absolute;
+  z-index: var(--z-index-dropdown);
+  right: 0;
+  bottom: calc(100% + var(--space-8));
+  width: 240px;
+  max-height: 260px;
+  overflow: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-card);
+  box-shadow: var(--shadow-pop);
+}
+.mention-menu button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: var(--space-8);
+  padding: var(--space-8);
+  border-radius: var(--radius-xs);
+  text-align: left;
+  font-size: var(--font-size-13);
+}
+.mention-menu button:hover,
+.mention-menu button[aria-selected='true'] {
+  background: var(--color-bg-selected-soft);
+}
+.mention-menu small {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-12);
+}
+.member-avatar {
+  display: grid;
+  width: var(--size-avatar-xs);
+  height: var(--size-avatar-xs);
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-semantic-avatar);
+  background: var(--color-avatar-blue);
+  color: var(--color-text-inverse);
+  font-size: var(--font-size-11);
+}
+.mention-menu p {
+  margin: var(--space-8);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-12);
+  text-align: center;
+}
+.readonly-bar {
+  display: grid;
+  min-height: 56px;
+  place-items: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-13);
+}
+@media (max-width: 520px) {
+  .message-composer {
+    padding-inline: var(--space-10);
+  }
+  .composer-actions {
+    gap: var(--space-4);
+  }
+  .send-button {
+    padding-inline: var(--space-10);
+  }
+}
+</style>

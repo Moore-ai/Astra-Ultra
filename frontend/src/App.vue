@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { onBeforeUnmount } from 'vue'
+import { onUnauthorized } from './api/client'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from './stores/auth'
 import AppShell from './components/AppShell.vue'
@@ -7,6 +9,13 @@ import AppIcon from './components/AppIcon.vue'
 const auth = useAuth()
 const router = useRouter()
 const route = useRoute()
+const unsubscribe = onUnauthorized((token) => {
+  // 身份恢复由路由守卫处理。过期的旧请求不能清掉刚登录的新会话。
+  if (!auth.user || auth.token !== token) return
+  auth.clear()
+  void router.replace({ name: 'login', query: { reason: 'expired' } })
+})
+onBeforeUnmount(unsubscribe)
 function retry() {
   router.replace({ path: route.path, query: route.query, hash: route.hash, force: true })
 }

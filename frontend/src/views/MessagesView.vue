@@ -2,44 +2,112 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
-import { api, ApiError, type ConversationPage } from '../api/client'
+import { api, ApiError, type ConversationPage, type ListConversationsQuery } from '../api/client'
+import type { components } from '../api/generated'
 import { useAuth } from '../stores/auth'
 import AppIcon from '../components/AppIcon.vue'
+import ConversationRoom from '../components/ConversationRoom.vue'
+import { startChatStream } from '../sse/chat'
 
 const auth = useAuth()
 const route = useRoute()
 const router = useRouter()
+type Filter = NonNullable<ListConversationsQuery['filter']>
+const filters = { all: '全部', group: '群聊', dm: '单聊', at: '@我' } satisfies Record<Filter, string>
+const emptyLabels = {
+  all: '还没有可访问的会话',
+  group: '暂无群聊会话',
+  dm: '暂无单聊会话',
+  at: '暂无 @ 你的会话',
+}
+const filter = computed<Filter>(() => {
+  const value = route.query.filter
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(filters, value)
+    ? (value as Filter)
+    : 'all'
+})
+const q = computed(() => (typeof route.query.q === 'string' ? route.query.q.trim().slice(0, 100) : ''))
+const search = ref(q.value)
+const counts = ref<Partial<Record<Filter, number>>>({})
 const page = computed(() => {
   const value = Number(route.query.page)
   return Number.isSafeInteger(value) && value > 0 ? value : 1
 })
-const pageQuery = computed(() => (page.value === 1 ? {} : { page: page.value }))
+function params(key: Filter, term: string) {
+  return { ...(key === 'all' ? {} : { filter: key }), ...(term ? { q: term } : {}) }
+}
+const pageQuery = computed(() => ({
+  ...params(filter.value, q.value),
+  ...(page.value === 1 ? {} : { page: page.value }),
+}))
 const result = ref<ConversationPage>()
 const failure = ref('')
 const busy = ref(false)
-const selected = computed(() => {
-  const rows = result.value?.items
+const selectedId = ref<number>()
+function select() {
   const cid = route.query.cid
-  return cid == null ? rows?.[0] : rows?.find((row) => String(row.id) === cid || row.code === cid)
-})
-
+  const numeric = typeof cid === 'string' && /^[1-9]\d*$/.test(cid) ? Number(cid) : 0
+  selectedId.value =
+    cid == null
+      ? result.value?.items[0]?.id
+      : numeric && Number.isSafeInteger(numeric)
+        ? numeric
+        : result.value?.items.find((row) => row.code === cid)?.id
+}
+watch(() => route.query.cid, select)
 let request: AbortController | undefined
-async function load() {
+let debounce: ReturnType<typeof setTimeout> | undefined
+function apply(key: Filter) {
+  clearTimeout(debounce)
+  void router.replace({ path: '/messages', query: params(key, search.value.trim()) })
+}
+function reset() {
+  search.value = ''
+  apply('all')
+}
+function schedule() {
+  clearTimeout(debounce)
+  debounce = setTimeout(() => apply(filter.value), 250)
+}
+async function load(silent = false) {
   request?.abort()
   request = new AbortController()
   const { signal } = request
   const token = auth.token
-  busy.value = true
-  failure.value = ''
-  result.value = undefined
+  if (!silent) {
+    busy.value = true
+    failure.value = ''
+    result.value = undefined
+    counts.value = {}
+    select()
+  }
+  const active = filter.value
   try {
-    const data = await api.conversations(token, { page: page.value, pageSize: 20 }, signal)
+    const data = await api.conversations(
+      token,
+      { ...params(active, q.value), page: page.value, pageSize: 20 },
+      signal,
+    )
     if (signal.aborted || token !== auth.token) return
     if (!data.items.length && page.value > 1) {
-      await router.replace('/messages')
+      await router.replace({ path: '/messages', query: params(active, q.value) })
       return
     }
     result.value = data
+    if (!silent || !selectedId.value) select()
+    counts.value[active] = data.total
+    // 各分类只取一条，使用服务端 total，当前页无法推断其他筛选项的总数。
+    for (const key of Object.keys(filters) as Filter[]) {
+      if (key === active) continue
+      void api
+        .conversations(token, { ...params(key, q.value), page: 1, pageSize: 1 }, signal)
+        .then((response) => {
+          if (!signal.aborted && auth.token === token) counts.value[key] = response.total
+        })
+        .catch(() => {
+          if (!signal.aborted) delete counts.value[key]
+        })
+    }
   } catch (error) {
     if (signal.aborted || token !== auth.token) return
     if (error instanceof ApiError && error.status === 401) {
@@ -47,17 +115,60 @@ async function load() {
       await router.replace({ name: 'login', query: { reason: 'expired' } })
     } else if (error instanceof ApiError && error.status === 403) {
       failure.value = '当前账号无权查看会话。'
-    } else failure.value = '会话加载失败，请稍后重试。'
+      selectedId.value = undefined
+    } else if (!silent) failure.value = '会话加载失败，请稍后重试。'
   } finally {
     if (!signal.aborted) busy.value = false
   }
 }
-watch(page, load, { immediate: true })
-onBeforeUnmount(() => request?.abort())
-
+watch(
+  [page, filter, q],
+  () => {
+    clearTimeout(debounce)
+    search.value = q.value
+    void load()
+  },
+  { immediate: true },
+)
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+function refresh() {
+  clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => {
+    if (!busy.value) void load(true)
+  }, 250)
+}
+// 有会话时由消息流负责订阅。空列表也要能收到第一次被拉入群聊的通知。
+watch(
+  () => !busy.value && !failure.value && !selectedId.value,
+  (empty, _, cleanup) => {
+    if (!empty) return
+    const subscription = startChatStream(auth.token, { onEvent: refresh, onReconnect: refresh })
+    cleanup(() => subscription.close())
+  },
+  { immediate: true },
+)
+function sent(message: components['schemas']['Message']) {
+  const rows = result.value?.items
+  const index = rows?.findIndex((row) => row.id === message.conversationId) ?? -1
+  if (rows && index >= 0) {
+    const [item] = rows.splice(index, 1)
+    const { id, code, senderId, senderName, sentAt, content } = message
+    item.lastMessage = { id, code, senderId, senderName, sentAt, contentPreview: content.slice(0, 100) }
+    rows.unshift(item)
+  }
+  refresh()
+}
+onBeforeUnmount(() => {
+  request?.abort()
+  clearTimeout(debounce)
+  clearTimeout(refreshTimer)
+})
 function turn(offset: number) {
   const next = page.value + offset
-  router.replace({ path: '/messages', query: next > 1 ? { page: next } : {} })
+  router.replace({
+    path: '/messages',
+    query: { ...params(filter.value, q.value), ...(next > 1 ? { page: next } : {}) },
+  })
 }
 function timeLabel(value: string) {
   const date = dayjs(value)
@@ -66,30 +177,46 @@ function timeLabel(value: string) {
 </script>
 
 <template>
-  <section v-if="failure" role="alert" class="center-state">
-    <AppIcon class="state-icon" name="alert" />
-    <h1>{{ failure }}</h1>
-    <button class="primary" @click="load">重试</button>
-  </section>
-  <section v-else-if="!busy && !result?.items.length" role="status" class="center-state">
-    <AppIcon class="state-icon" name="messages" />
-    <h1>还没有可访问的会话</h1>
-    <p>当你加入群聊或收到单聊后，会话会显示在这里。</p>
-  </section>
-  <div v-else class="messages" :class="{ detail: route.query.cid != null }" :aria-busy="busy">
+  <div class="messages" :class="{ detail: route.query.cid != null }" :aria-busy="busy">
     <section class="list" aria-label="会话列表">
       <header>
         <h1>消息</h1>
-        <small v-if="result">{{ result.total }} 个会话</small>
+        <small v-if="counts.all != null">{{ counts.all }} 个会话</small>
       </header>
-      <div v-if="busy" role="status" aria-label="正在加载会话">
+      <form role="search" @submit.prevent="apply(filter)">
+        <AppIcon name="search" />
+        <input
+          v-model="search"
+          maxlength="100"
+          type="search"
+          placeholder="搜索会话名称、编号或最近消息"
+          aria-label="搜索会话"
+          @input="schedule"
+        />
+      </form>
+      <div class="filters" role="group" aria-label="会话筛选">
+        <button
+          v-for="(label, key) in filters"
+          :key="key"
+          :aria-current="key === filter ? 'true' : undefined"
+          @click="apply(key)"
+        >
+          {{ label }}<small>{{ counts[key] ?? '–' }}</small>
+        </button>
+      </div>
+      <div v-if="failure" role="alert" class="center-state">
+        <AppIcon class="state-icon" name="alert" />
+        <p>{{ failure }}</p>
+        <button class="primary" @click="load()">重试</button>
+      </div>
+      <div v-else-if="busy" role="status" aria-label="正在加载会话">
         <div v-for="i in 5" :key="i" class="skeleton" />
       </div>
-      <div v-else-if="result" class="rows">
+      <div v-else-if="result?.items.length" class="rows">
         <button
           v-for="entry in result.items"
           :key="entry.id"
-          :aria-pressed="entry.id === selected?.id"
+          :aria-pressed="entry.id === selectedId"
           @click="router.replace({ path: '/messages', query: { ...pageQuery, cid: entry.id } })"
         >
           <span class="picture" :class="{ direct: entry.type === 'DIRECT' }">{{
@@ -113,6 +240,11 @@ function timeLabel(value: string) {
           </span>
         </button>
       </div>
+      <div v-else-if="result" class="center-state">
+        <AppIcon name="search" class="state-icon" />
+        <p>{{ q ? '没有匹配的会话' : emptyLabels[filter] }}</p>
+        <button v-if="q || filter !== 'all'" class="secondary" @click="reset">清空筛选</button>
+      </div>
       <footer v-if="result && result.total > result.pageSize">
         <button class="secondary" :disabled="page === 1" @click="turn(-1)">上一页</button>
         <small>{{ result.page }} / {{ Math.ceil(result.total / result.pageSize) }}</small>
@@ -121,46 +253,28 @@ function timeLabel(value: string) {
         </button>
       </footer>
     </section>
-    <section v-if="busy" class="preview" aria-hidden="true">
-      <div v-for="i in 5" :key="i" class="skeleton" />
-    </section>
-    <section v-else-if="selected" class="preview" aria-label="会话预览">
-      <header>
-        <RouterLink class="back" :to="{ path: '/messages', query: pageQuery }" aria-label="返回会话列表"
-          ><AppIcon name="arrow"
-        /></RouterLink>
-        <h2>{{ selected.name }}</h2>
-        <small>{{ selected.type === 'GROUP' ? selected.memberCount + ' 人' : '单聊' }}</small>
-      </header>
-      <div v-if="selected.lastMessage" class="latest">
-        <p>最近一条消息</p>
-        <strong>{{ selected.lastMessage.senderName }}</strong>
-        <time :datetime="selected.lastMessage.sentAt">{{
-          dayjs(selected.lastMessage.sentAt).format('MM-DD HH:mm')
-        }}</time>
-        <blockquote>{{ selected.lastMessage.contentPreview }}</blockquote>
-      </div>
-      <div v-else class="center-state">
-        <AppIcon name="messages" class="state-icon" />
-        <p>还没有消息</p>
-      </div>
-    </section>
+
+    <ConversationRoom
+      v-if="selectedId"
+      :id="selectedId"
+      :back-query="pageQuery"
+      @updated="refresh"
+      @sent="sent"
+    />
     <section v-else class="center-state">
-      <AppIcon name="search" class="state-icon" />
-      <h2>当前列表中未找到该会话</h2>
-      <RouterLink class="secondary" to="/messages">返回消息首页</RouterLink>
+      <AppIcon name="messages" class="state-icon" />
+      <p>{{ busy ? '正在加载会话…' : '选择一个会话查看消息' }}</p>
+      <RouterLink v-if="route.query.cid" class="secondary" to="/messages">返回会话列表</RouterLink>
     </section>
   </div>
 </template>
-
 <style scoped>
 .messages {
   height: 100%;
   display: grid;
   grid-template-columns: var(--layout-msg-list-max) minmax(0, 1fr);
 }
-.list,
-.preview {
+.list {
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -189,8 +303,7 @@ h2,
   white-space: nowrap;
 }
 small,
-time,
-.latest p {
+time {
   color: var(--color-text-tertiary);
   flex: none;
   font-size: var(--font-size-12);
@@ -260,45 +373,55 @@ footer {
 footer button {
   padding: 0 var(--space-10);
 }
-.preview header {
-  justify-content: flex-start;
-  padding-inline: var(--space-20);
+
+form {
+  position: relative;
+  margin: var(--space-10);
 }
-.latest {
-  padding: var(--space-24);
-  overflow: auto;
-  overflow-wrap: anywhere;
+form svg {
+  position: absolute;
+  left: 9px;
+  top: 10px;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text-tertiary);
 }
-.latest p {
-  text-align: center;
-  margin-bottom: var(--space-32);
+input {
+  width: 100%;
+  height: 34px;
+  padding: 0 var(--space-8) 0 28px;
+  font-size: var(--font-size-12);
 }
-.latest time {
-  margin-left: var(--space-10);
+.filters {
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 0 var(--space-8) var(--space-8);
 }
-blockquote {
-  margin: var(--space-8) 0;
-  padding: var(--space-12);
-  width: fit-content;
-  max-width: min(90%, var(--layout-reading-max));
-  background: var(--color-message-other-bg);
-  border-radius: var(--radius-lg);
-  white-space: pre-wrap;
+.filters button {
+  font-size: var(--font-size-12);
+  padding: var(--space-6) var(--space-4);
+  gap: 3px;
+  flex: 1;
+  white-space: nowrap;
+}
+.filters button:hover {
+  background: var(--color-bg-hover);
+}
+.filters [aria-current='true'] {
+  background: var(--color-brand-primary);
+  color: var(--color-text-inverse);
+}
+.filters small {
+  color: inherit;
+  font-size: var(--font-size-11);
+  opacity: 0.85;
 }
 .skeleton {
   margin: var(--space-16);
   height: 40px;
   border-radius: var(--radius-sm);
   background: var(--color-bg-skeleton);
-}
-.preview .skeleton:not(:first-child) {
-  width: 45%;
-}
-.preview .skeleton:nth-child(odd) {
-  align-self: flex-end;
-}
-.back {
-  display: none;
 }
 @media (max-width: 1279px) {
   .messages {
@@ -312,12 +435,6 @@ blockquote {
   .messages.detail .list,
   .messages:not(.detail) > section:not(.list) {
     display: none;
-  }
-  .back {
-    display: inline-flex;
-    transform: rotate(180deg);
-    width: 40px;
-    height: 40px;
   }
 }
 </style>

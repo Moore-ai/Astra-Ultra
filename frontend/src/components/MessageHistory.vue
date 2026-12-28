@@ -1,0 +1,368 @@
+<script setup lang="ts">
+import { nextTick, reactive, ref, toRef, watch } from 'vue'
+import dayjs from 'dayjs'
+import type { components } from '../api/generated'
+import { useAuth } from '../stores/auth'
+import { useHistory } from '../composables/useHistory'
+
+type Message = components['schemas']['Message']
+
+const props = defineProps<{ conversationId: number }>()
+const emit = defineEmits<{
+  quote: [message: Message]
+  profile: [userId: number]
+  updated: []
+}>()
+
+const auth = useAuth()
+const scrollBox = ref<HTMLElement>()
+const highlighted = ref<number>()
+let highlightTimer: ReturnType<typeof setTimeout> | undefined
+
+const history = reactive(useHistory(toRef(props, 'conversationId'), {
+  token: () => auth.token,
+  onUpdated: () => emit('updated'),
+}))
+
+function timeLabel(value: string): string {
+  const date = dayjs(value)
+  return date.isSame(dayjs(), 'day') ? date.format('HH:mm') : date.format('MM-DD HH:mm')
+}
+
+function quote(message: Message) {
+  emit('quote', message)
+}
+
+function profile(userId: number) {
+  emit('profile', userId)
+}
+
+function preview(message: Message): string {
+  const reply = message.replyTo
+  if (!reply) return ''
+  const name = reply.senderName ?? '原消息'
+  const text = reply.contentPreview ?? ''
+  return `${name}：${text}`
+}
+
+async function locate(messageId: number) {
+  const message = await history.locate(messageId)
+  if (!message) return
+  await nextTick()
+  const target = document.getElementById(`message-${message.id}`)
+  target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  highlighted.value = message.id
+  if (highlightTimer !== undefined) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => {
+    highlighted.value = undefined
+  }, 1_200)
+}
+
+async function loadOlder() {
+  const element = scrollBox.value
+  const previousHeight = element?.scrollHeight ?? 0
+  await history.loadOlder()
+  await nextTick()
+  if (element && previousHeight) element.scrollTop += element.scrollHeight - previousHeight
+}
+
+async function retry() {
+  await history.load()
+  await nextTick()
+  scrollToBottom()
+}
+
+function scrollToBottom() {
+  const element = scrollBox.value
+  if (element) element.scrollTop = element.scrollHeight
+}
+
+function append(message: Message) {
+  const element = scrollBox.value
+  const wasNearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 96
+  history.append(message)
+  if (wasNearBottom) void nextTick(scrollToBottom)
+}
+
+watch(
+  () => history.messages,
+  async () => {
+    await nextTick()
+    const element = scrollBox.value
+    // Initial history loads at the end. Subsequent SSE pages only move the
+    // viewport when the user was already reading the newest messages.
+    if (!element || element.scrollTop === 0 || element.scrollHeight - element.scrollTop - element.clientHeight < 96) {
+      scrollToBottom()
+    }
+  },
+  { flush: 'post' },
+)
+
+defineExpose({ append })
+</script>
+
+<template>
+  <section class="message-history" aria-label="消息历史">
+    <div class="history-toolbar">
+      <button class="load-older" :disabled="!history.hasOlder || history.loadingOlder" @click="loadOlder">
+        {{ history.loadingOlder ? '加载中…' : history.hasOlder ? '加载更早消息' : '已显示全部消息' }}
+      </button>
+      <small>{{ history.messages.length }} 条消息</small>
+    </div>
+
+    <div
+      ref="scrollBox"
+      class="message-list"
+      role="log"
+      aria-live="polite"
+      :aria-busy="history.loading || history.loadingOlder"
+    >
+      <div v-if="history.error" class="error-state" role="alert">
+        <span>{{ history.error }}</span>
+        <button class="secondary" @click="retry">重试</button>
+      </div>
+      <div v-else-if="history.loading && !history.messages.length" class="skeletons" role="status">
+        <div v-for="i in 4" :key="i" class="skeleton" :class="{ mine: i % 2 === 0 }" />
+      </div>
+      <div v-else-if="!history.messages.length" class="empty-state" role="status">
+        <span class="empty-icon" aria-hidden="true">⌁</span>
+        <p>还没有消息，发第一条消息开始会话吧。</p>
+      </div>
+      <template v-else>
+        <article
+          v-for="message in history.messages"
+          :id="`message-${message.id}`"
+          :key="message.id"
+          class="message-row"
+          :class="{ mine: message.senderId === auth.user?.id, highlighted: highlighted === message.id }"
+        >
+          <button
+            class="avatar"
+            :aria-label="`查看 ${message.senderName} 的资料`"
+            @click="profile(message.senderId)"
+          >
+            {{ message.senderName.slice(0, 1) }}
+          </button>
+          <div class="message-body">
+            <div class="message-meta">
+              <button class="sender" @click="profile(message.senderId)">{{ message.senderName }}</button>
+              <span v-if="message.senderPosition">{{ message.senderPosition }}</span>
+              <time :datetime="message.sentAt">{{ timeLabel(message.sentAt) }}</time>
+            </div>
+            <button
+              v-if="message.replyTo?.messageId"
+              class="reply-preview"
+              :title="preview(message)"
+              @click="locate(message.replyTo.messageId)"
+            >
+              ↪ {{ preview(message) }}
+            </button>
+            <p class="message-content">{{ message.content }}</p>
+            <div class="message-actions">
+              <code>{{ message.code }}</code>
+              <button class="quote" @click="quote(message)">引用</button>
+            </div>
+          </div>
+        </article>
+      </template>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.message-history {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg-card);
+}
+.history-toolbar {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-16);
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-tertiary);
+}
+.history-toolbar small {
+  font-size: var(--font-size-12);
+  white-space: nowrap;
+}
+.load-older,
+.quote {
+  color: var(--color-text-link);
+  min-height: 30px;
+  font-size: var(--font-size-12-5);
+}
+.load-older:disabled {
+  color: var(--color-text-disabled);
+  cursor: default;
+}
+.message-list {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  padding: var(--space-14) var(--space-20);
+  background: var(--color-bg-canvas);
+  overscroll-behavior: contain;
+}
+.message-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  max-width: min(78%, 620px);
+  margin-bottom: var(--space-12);
+  transition: background-color var(--motion-duration-slow);
+}
+.message-row.mine {
+  margin-left: auto;
+  flex-direction: row-reverse;
+}
+.message-row.highlighted {
+  background: var(--color-message-anchor-bg);
+  border-radius: var(--radius-md);
+  box-shadow: inset 3px 0 0 var(--color-brand-primary);
+  animation: message-highlight 1.2s ease-out;
+}
+.avatar {
+  width: var(--size-avatar-sm);
+  height: var(--size-avatar-sm);
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--color-text-inverse);
+  background: var(--color-avatar-teal);
+  border-radius: 50%;
+  font-size: var(--font-size-12);
+}
+.mine .avatar {
+  background: var(--color-avatar-blue);
+}
+.message-body {
+  min-width: 0;
+}
+.message-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-11);
+  margin-bottom: var(--space-4);
+}
+.sender {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-12);
+  font-weight: 600;
+}
+.message-meta time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.reply-preview {
+  display: block;
+  max-width: 100%;
+  padding: 0 0 0 var(--space-6);
+  margin-bottom: var(--space-4);
+  border-left: 2px solid rgba(120, 140, 170, 0.6);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-11-5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  justify-content: flex-start;
+}
+.message-content {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  color: var(--color-text-primary);
+  background: var(--color-message-other-bg);
+  border-radius: var(--radius-semantic-bubble);
+  font-size: var(--font-size-13-5);
+  line-height: 1.62;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mine .message-content {
+  color: var(--color-brand-on-primary);
+  background: linear-gradient(140deg, #2b70e8, var(--color-brand-primary));
+  border-radius: 12px 4px 12px 12px;
+}
+.message-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  min-height: 24px;
+  opacity: 0;
+}
+.message-row:hover .message-actions,
+.message-row:focus-within .message-actions {
+  opacity: 1;
+}
+.message-actions code {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-11-5);
+}
+.empty-state,
+.error-state,
+.skeletons {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: var(--space-10);
+  color: var(--color-text-tertiary);
+  text-align: center;
+}
+.empty-icon {
+  width: var(--size-empty-icon);
+  height: var(--size-empty-icon);
+  display: grid;
+  place-items: center;
+  color: var(--color-brand-primary);
+  background: var(--color-brand-primary-soft);
+  border-radius: 50%;
+  font-size: var(--font-size-24);
+}
+.empty-state p {
+  font-size: var(--font-size-13);
+}
+.error-state {
+  color: var(--color-status-danger-base);
+}
+.skeletons {
+  align-items: stretch;
+  justify-content: flex-start;
+  padding-top: var(--space-12);
+}
+.skeleton {
+  width: 52%;
+  height: 56px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-skeleton);
+}
+.skeleton.mine {
+  width: 42%;
+  margin-left: auto;
+}
+@keyframes message-highlight {
+  from {
+    background: var(--color-message-anchor-bg);
+  }
+  to {
+    background: transparent;
+  }
+}
+@media (max-width: 767px) {
+  .message-list {
+    padding-inline: var(--space-12);
+  }
+  .message-row {
+    max-width: 88%;
+  }
+}
+</style>

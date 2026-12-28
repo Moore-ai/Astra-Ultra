@@ -38,7 +38,7 @@ export class ApiError extends Error {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -74,7 +74,7 @@ function isGroupRef(value: unknown): value is Schemas['GroupRef'] {
   return value.memberCount === undefined || isInteger(value.memberCount)
 }
 
-function isUserSummary(value: unknown): value is Schemas['UserSummary'] {
+export function isUserSummary(value: unknown): value is Schemas['UserSummary'] {
   if (
     !isRecord(value) ||
     !isInteger(value.id) ||
@@ -95,7 +95,7 @@ function isUserSummary(value: unknown): value is Schemas['UserSummary'] {
   return validLeaderId && validLeaderName
 }
 
-function isUserProfile(value: unknown): value is UserProfile {
+export function isUserProfile(value: unknown): value is UserProfile {
   if (!isUserSummary(value) || !('sharedGroups' in value)) {
     return false
   }
@@ -125,7 +125,7 @@ function isMessageBrief(value: unknown): value is Schemas['MessageBrief'] {
   )
 }
 
-function isConversationSummary(value: unknown): value is Schemas['ConversationSummary'] {
+export function isConversationSummary(value: unknown): value is Schemas['ConversationSummary'] {
   return (
     isRecord(value) &&
     isInteger(value.id) &&
@@ -138,7 +138,7 @@ function isConversationSummary(value: unknown): value is Schemas['ConversationSu
   )
 }
 
-function isConversationPage(value: unknown): value is ConversationPage {
+export function isConversationPage(value: unknown): value is ConversationPage {
   return (
     isRecord(value) &&
     Array.isArray(value.items) &&
@@ -226,12 +226,31 @@ function readSuccessData<T>(response: AxiosResponse<unknown>, guard: ValueGuard<
   return value.data
 }
 
-async function request<T>(config: AxiosRequestConfig, guard: ValueGuard<T>): Promise<T> {
-  const response = await apiClient.request<unknown>(config)
-  return readSuccessData(response, guard)
+const expiryHandlers = new Set<(token: string) => void>()
+export function onUnauthorized(handle: (token: string) => void) {
+  expiryHandlers.add(handle)
+  return () => expiryHandlers.delete(handle)
 }
 
-function authHeaders(token: string): AxiosRequestConfig['headers'] {
+export async function request<T>(config: AxiosRequestConfig, guard: ValueGuard<T>): Promise<T> {
+  try {
+    const response = await apiClient.request<unknown>(config)
+    return readSuccessData(response, guard)
+  } catch (error) {
+    const header = config.headers?.Authorization
+    if (
+      error instanceof ApiError &&
+      error.status === 401 &&
+      typeof header === 'string' &&
+      header.startsWith('Bearer ')
+    ) {
+      for (const handle of expiryHandlers) handle(header.slice(7))
+    }
+    throw error
+  }
+}
+
+export function authHeaders(token: string): AxiosRequestConfig['headers'] {
   return { Authorization: `Bearer ${token}` }
 }
 

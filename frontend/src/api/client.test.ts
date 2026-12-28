@@ -1,7 +1,7 @@
 import type { AxiosAdapter, AxiosResponse } from 'axios'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { components, operations } from './generated'
-import { ApiError, api, apiClient, type ListConversationsQuery } from './client'
+import { ApiError, api, apiClient, onUnauthorized, type ListConversationsQuery } from './client'
 
 type Schemas = components['schemas']
 
@@ -64,6 +64,17 @@ describe('REST API client', () => {
 
   afterEach(() => {
     apiClient.defaults.adapter = originalAdapter
+  })
+
+  it('notifies the current session only for authenticated 401s and releases the handler', async () => {
+    const expired: string[] = []
+    const stop = onUnauthorized((token) => expired.push(token))
+    apiClient.defaults.adapter = async (config) => response(config, 401, unauthorized)
+    await expect(api.login({ account: 'U007', password: 'wrong' })).rejects.toMatchObject({ status: 401 })
+    await expect(api.conversations('obsolete', {})).rejects.toMatchObject({ status: 401 })
+    stop()
+    await expect(api.me('later')).rejects.toMatchObject({ status: 401 })
+    expect(expired).toEqual(['obsolete'])
   })
 
   it('returns login data and sends the JSON credentials to same-origin /api', async () => {

@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { components } from '../api/generated'
 import { roleNames } from '../stores/auth'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{ user: components['schemas']['UserProfile'] }>()
+// 只在当前已登录的外壳中共享草稿。退出后随外壳销毁，不写入浏览器存储。
+provide('messageDrafts', new Map())
+provide('messageQuotes', ref<Record<number, components['schemas']['Message']>>({}))
 defineEmits<{ logout: [] }>()
 const route = useRoute()
 const expanded = ref(false)
