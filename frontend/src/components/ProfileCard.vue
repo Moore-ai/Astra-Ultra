@@ -18,9 +18,7 @@ const failure = ref('')
 let request: AbortController | undefined
 
 const self = computed(() => profile.value?.id === auth.user?.id)
-const canMessage = computed(
-  () => profile.value?.status === 'ACTIVE' && !self.value && !actionBusy.value,
-)
+const canMessage = computed(() => profile.value?.status === 'ACTIVE' && !self.value)
 
 function errorMessage(error: unknown, fallback: string) {
   if (error instanceof ApiError && error.status === 404) return '该成员不存在或不可见。'

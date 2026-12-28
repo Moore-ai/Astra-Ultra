@@ -63,8 +63,8 @@ const pageCount = computed(() => {
   return total != null && pageSize ? Math.max(1, Math.ceil(total / pageSize)) : 1
 })
 
-function isAuthFailure(error: unknown) {
-  return error instanceof ApiError && [401, 403].includes(error.status)
+function isExpired(error: unknown) {
+  return error instanceof ApiError && error.status === 401
 }
 
 async function expireSession() {
@@ -85,7 +85,7 @@ async function loadDepartments() {
     departments.value = result
   } catch (error) {
     if (signal.aborted || token !== auth.token) return
-    if (isAuthFailure(error)) {
+    if (isExpired(error)) {
       await expireSession()
       return
     }
@@ -130,7 +130,7 @@ async function loadList() {
     }
   } catch (error) {
     if (signal.aborted || token !== auth.token) return
-    if (isAuthFailure(error)) {
+    if (isExpired(error)) {
       await expireSession()
       return
     }
@@ -219,7 +219,7 @@ async function openDirect(userId: number, name: string, status: 'ACTIVE' | 'DISA
     void name
   } catch (error) {
     if (signal.aborted || token !== auth.token) return
-    if (isAuthFailure(error)) {
+    if (isExpired(error)) {
       await expireSession()
       return
     }

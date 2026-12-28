@@ -18,6 +18,8 @@ const auth = useAuth()
 const scrollBox = ref<HTMLElement>()
 const highlighted = ref<number>()
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
+let preserveScroll = false
+let renderedOnce = false
 
 const history = reactive(useHistory(toRef(props, 'conversationId'), {
   token: () => auth.token,
@@ -61,9 +63,14 @@ async function locate(messageId: number) {
 async function loadOlder() {
   const element = scrollBox.value
   const previousHeight = element?.scrollHeight ?? 0
-  await history.loadOlder()
-  await nextTick()
-  if (element && previousHeight) element.scrollTop += element.scrollHeight - previousHeight
+  preserveScroll = true
+  try {
+    await history.loadOlder()
+    await nextTick()
+    if (element && previousHeight) element.scrollTop += element.scrollHeight - previousHeight
+  } finally {
+    preserveScroll = false
+  }
 }
 
 async function retry() {
@@ -87,15 +94,28 @@ function append(message: Message) {
 watch(
   () => history.messages,
   async () => {
+    if (preserveScroll) return
     await nextTick()
     const element = scrollBox.value
     // Initial history loads at the end. Subsequent SSE pages only move the
     // viewport when the user was already reading the newest messages.
-    if (!element || element.scrollTop === 0 || element.scrollHeight - element.scrollTop - element.clientHeight < 96) {
+    if (
+      !element ||
+      !renderedOnce ||
+      element.scrollHeight - element.scrollTop - element.clientHeight < 96
+    ) {
       scrollToBottom()
     }
+    renderedOnce = true
   },
   { flush: 'post' },
+)
+
+watch(
+  () => props.conversationId,
+  () => {
+    renderedOnce = false
+  },
 )
 
 defineExpose({ append })
