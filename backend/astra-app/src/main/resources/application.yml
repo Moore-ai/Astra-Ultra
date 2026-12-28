@@ -2,6 +2,8 @@ server:
   port: 8080
 
 spring:
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
   application:
     name: astra-backend
   profiles:
@@ -21,6 +23,8 @@ spring:
     baseline-on-migrate: false
   jackson:
     time-zone: Asia/Shanghai
+    deserialization:
+      fail-on-unknown-properties: true
     serialization:
       write-dates-as-timestamps: false
 

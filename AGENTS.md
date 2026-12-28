@@ -50,6 +50,7 @@ D:\edge\design\
 │  ├─ technical-design.md          # 技术方案（架构/安全/SSE/部署/测试）
 │  ├─ development-constraints.md   # 开发约束（模块/编码/Git/安全/测试/文档）
 │  ├─ acceptance-gates.md          # 验收门禁 G0～G5、UC 验收、PR 自检、发布检查
+│  ├─ parallel-development.md      # 四线并行接入、公共文件归属、Java 接口与联调顺序
 │  ├─ github-mcp-workflow.md       # GitHub MCP 配置、PR/Issue、变更请求与验收合并流程
 │  └─ prototype-inventory.md       # 原型功能分类清单（需求/设计/剔除/不纳入/P1）
 ├─ database\
@@ -79,7 +80,7 @@ D:\edge\design\
 3. `docs/ui-design.md` + `docs/design-tokens.json`：P0 页面/组件/状态/文案/Figma 交接。
 4. `docs/technical-design.md` + `docs/openapi.yaml` + `docs/api-design.md`：技术实现、接口契约、错误码、SSE 事件。
 5. `docs/database-design.md` + `database/`：表结构、迁移与样例数据。
-6. `docs/development-constraints.md` + `docs/acceptance-gates.md`：开发前必读的约束、PR 清单、门禁与验收。
+6. `docs/parallel-development.md`、`docs/development-constraints.md` 与 `docs/acceptance-gates.md`：开发前必读的约束、PR 清单、门禁与验收。
 7. `docs/github-mcp-workflow.md`：GitHub MCP 配置/API Key 规则、角色分工、PR 流程、`[CR]` 变更请求、验收负责人合并与管理 main 的规则。
 8. `docs/prototype-inventory.md`：需要对照旧原型功能时查阅其分类。
 

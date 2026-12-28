@@ -83,14 +83,14 @@ D:\edge\design\
 ├─ docs\ ...
 ├─ database\ ...                    # 步骤4 DDL/样例（Flyway 基线来源）
 ├─ prototype\                       # 冻结只读，不参与构建
-├─ backend\                         # 后端 Maven 多模块（待创建）
+├─ backend\                         # 后端 Maven 多模块（已创建）
 │  ├─ pom.xml
 │  ├─ astra-common\
 │  ├─ astra-core\
 │  ├─ astra-workbench\
 │  ├─ astra-agent\
 │  └─ astra-app\
-└─ frontend\                        # 前端 Vue 3 工程（待创建）
+└─ frontend\                        # 前端 Vue 3 工程（已创建）
    ├─ package.json / vite.config.ts / tsconfig.json
    └─ src\ (api, stores, router, components, views, features, styles)
 ```
@@ -101,7 +101,7 @@ D:\edge\design\
 |---|---|
 | `astra-common` | `ApiResponse<T>`、`PageResult<T>`、错误码枚举/`BusinessException`、`CurrentUser`/`UserContext`、时钟与通用工具、MDC requestId；不依赖业务模块 |
 | `astra-core` | `com.astra.core.identity`、`.chat`、`.audit` 分包；Controller/Service/Mapper/Entity/Converter；`SecurityContext` 取当前用户；对外暴露 `api` 包接口 + DTO；所有写操作发审计 |
-| `astra-workbench` | `com.astra.workbench.event/question/task/todo/query/reply`；领域服务封装状态规则；`WorkbenchQueryService` 负责聚合读模型与可见性裁剪；**不直接注入 core 的 Mapper**，通过 core 的 `ConversationQueryService / MessageService / UserQueryService / AuditService` 公开接口调用 |
+| `astra-workbench` | `com.astra.workbench.event/question/task/todo/query/reply`；领域服务封装状态规则；`WorkbenchQueryService` 负责聚合读模型与可见性裁剪；**不直接注入 core 的 Mapper**，通过 core 的 `ConversationQuery / MessageCommand / MessageQuery / UserDirectoryQuery / AuditService` 公开接口调用 |
 | `astra-agent` | `com.astra.agent.runtime`（Run 循环、状态机、SSE 事件总线）、`.tool`（Tool 注册表 + 5 个 Handler）、`.skill`、`.model`、`.session`、`.approval`；Tool 只调用 core/workbench 公开接口 |
 | `astra-app` | 仅启动类、`@SpringBootApplication` 扫描、SecurityFilterChain、JWT Filter、CORS、GlobalExceptionHandler、OpenAPI 配置、配置属性类、Flyway 配置；不写业务规则 |
 
@@ -132,19 +132,19 @@ frontend/src/
 
 ### 3.1 REST API 约定（步骤 5 定稿细节）
 
-- 路径前缀 `/api`，按模块分段：`/api/auth`、`/api/users`、`/api/directory`、`/api/conversations`、`/api/messages`、`/api/workbench`、`/api/agent`、`/api/admin`。
+- 路径前缀 `/api`，按模块分段：`/api/auth`、`/api/directory`、`/api/conversations`、`/api/messages`、`/api/workbench`、`/api/agent`、`/api/admin`。
 - 鉴权：`Authorization: Bearer <JWT>`；除 `/api/auth/login`、静态资源、健康检查外全部要求认证。
-- 统一响应体（Spring MVC 同步接口）：`{ code, message, data, requestId }`；2xx 成功 `code=0`（或 `OK`）；失败同时使用有意义的 HTTP 状态码（400/401/403/404/409/429/500），`code` 为业务错误码字符串，`message` 为可读中文提示；不向前端暴露堆栈/SQL。
-- 分页：`page`（从 1）/`pageSize`（默认 20，上限 100）；返回 `{ items, page, pageSize, total }`。消息列表使用游标（`before`/`after` + `limit`）避免深分页。
-- 时间：JSON 使用 ISO-8601 字符串（`yyyy-MM-dd HH:mm:ss` 或带时区 ISO；前后端统一约定在 OpenAPI 中固定，推荐 `yyyy-MM-dd HH:mm:ss` 与原型展示一致，后端统一按 `Asia/Shanghai`）。
+- 统一响应体（Spring MVC 同步接口）：`{ code, message, data, requestId }`；2xx 成功 `code="OK"`；失败同时使用有意义的 HTTP 状态码（400/401/403/404/409/429/500），`code` 为业务错误码字符串，`message` 为可读中文提示；不向前端暴露堆栈/SQL。
+- 分页：`page`（从 1）/`pageSize`（默认 20，上限 100）；返回 `{ items, page, pageSize, total }`。消息列表使用游标（`beforeId`/`afterId` + `limit`）避免深分页。
+- 时间统一按 api-design §1.3 传 RFC 3339 带偏移字符串，Java DTO 使用 OffsetDateTime。
 - 参数校验：Jakarta Validation + 全局异常映射 `MethodArgumentNotValidException → 400`。
-- 幂等：消息发送接口接收可选 `X-Idempotency-Key` 或由服务端按 BR-13 计算；重复返回原消息结果（200/201 与同一消息 id）。
+- 幂等：消息发送接口接收可选 `X-Idempotency-Key` ，服务端始终按 BR-13 计算；重复返回原消息结果（200 与同一消息 id）。
 
 ### 3.2 持久层与事务
 
 - MyBatis-Plus：Entity 与表一一对应，Mapper 只在本模块使用；复杂查询（工作台列表/详情聚合、审计筛选、看板 P1）用 XML 或 Wrapper，但**不跨模块 join 对方表**；需要跨模块数据通过公开服务获取后在内存组合（P0 数据量小）或在本模块内维护必要冗余；如确有性能需要，经评审增加只读视图/查询服务。
-- 事务：`@Transactional(rollbackFor = Exception.class)` 放在应用服务；跨模块协作事务放在发起用例模块（如 `ReplyAppService` 在 workbench，调用 core 的 `MessageService.send`，同一数据源同一事务）。领域事件（Spring `ApplicationEventPublisher`）仅用于事务提交后的通知（SSE 推送/审计异步可选），核心一致性仍依赖同步事务。
-- Flyway：`database/01_schema.sql` 作为 `V1__baseline.sql` 迁入 `backend/astra-app/src/main/resources/db/migration`；后续变更使用 `V2__...`；样例 `02_seed_sample.sql` 不进入生产迁移（开发环境可手动导入或作为 `db/dev` profile 的初始化脚本）。
+- 事务：`@Transactional(rollbackFor = Exception.class)` 放在应用服务；跨模块协作事务放在发起用例模块（如 `ReplyAppService` 在 workbench，调用 core 的 `MessageCommand.send`，同一数据源同一事务）。领域事件（Spring `ApplicationEventPublisher`）仅用于事务提交后的通知（SSE 推送），核心一致性仍依赖同步事务。
+- Flyway：初始结构 `V1__baseline.sql` 已迁入 `backend/astra-app/src/main/resources/db/migration`；后续变更使用 `V2__...`；样例 `02_seed_sample.sql` 不进入生产迁移（开发环境可手动导入或作为 `db/dev` profile 的初始化脚本）。
 - 乐观并发：`agent_tool_call` / `agent_run` 状态变更使用条件更新（`UPDATE ... WHERE id=? AND status=?`）影响行数判断，防并发重复执行/重复审批；审批确认接口幂等返回已处理结果。
 
 ### 3.3 登录与会话认证
@@ -157,14 +157,12 @@ frontend/src/
 
 ### 3.4 消息发送幂等实现
 
-1. 服务端接收发送请求（当前用户、目标会话、正文、引用 id、可选 Idempotency-Key）。
+1. 服务端接收发送请求（当前用户、目标会话、正文、引用 id、可选 X-Idempotency-Key）。
 2. 校验：成员关系、账号 `ACTIVE`、引用目标同会话、@ 成员有效、正文非空/长度。
-3. 幂等键：`dedupe_bucket = floor(epochSeconds / 60)`；`content_hash = sha256(replyToId(0) + "\n" + content)`；Redis `SET key NX EX 120`（key = `chat:send:{senderId}:{convId}:{replyId}:{hash}:{bucket}`）快速判重；若已存在取 `chat_message_dedupe` 对应 messageId 返回已有消息。
-4. 未命中：事务内插入 `chat_message`、mentions、`chat_message_dedupe`（唯一键冲突时回查已有 messageId 返回原结果）；更新 `chat_conversation.last_message_at`；写审计 `MESSAGE_SENT`；事务提交后发 `message.created` 事件供 SSE 推送。
-5. 清理：定时任务清理过期 `chat_message_dedupe`（例如保留 24 小时）；Redis key 自动过期。
-6. 若前端重试相同请求，始终返回同一 messageId，不重复消息/通知/审计。
-
-> 问题答复编排（`astra-workbench`）的幂等：调用 `MessageService.send` 得到 `(message, createdFlag)`；仅当 `createdFlag=true` 时写 `wb_question_reply` 与更新 `QUESTION` 状态到 `REPLIED`；幂等命中直接返回已答复状态，不重复写。
+3. 在外层事务中先锁目标会话行，按会话串行分配消息 id 并提交，避免 afterId 跳过较晚提交的小 id。锁后使用当前读回查去重表。无引用用 0，content_hash 为正文 UTF-8 的 SHA-256，bucket 为服务端 epoch 秒整除窗口（默认 60）。查询本桶及上一桶，并按 created_at 检查实际时间差。Redis 只加速，缓存不能证明已提交。
+4. 两入口复用 MessageCommand.send。普通消息 intent 为固定字符串 chat；工作台构造字符串 wb:<问题数字 id 或 0>:<去重升序证据 id 逗号串>。该值由服务端生成，core 不解析业务含义。intent_hash 为 [conversationId, replyToMessageId 或 0, content, 升序去重 mentionedUserIds, intent] 的紧凑 UTF-8 JSON 的 SHA-256。可选客户端键独立取 SHA-256，在发送人和会话下查找，首次插入时绑定，保留 24h。重试须复用原键，前端不得把同一个键复用于新发送。无键请求只有窗口保护。
+5. 命中客户端键或 BR-13 时仅完整指纹相符可返回原消息、deduplicated=true。指纹缺失或冲突返回 409。命中不新增键。新消息、提及、去重记录、会话时间、MESSAGE_SENT 在同一事务，唯一键冲突时整个事务回滚后重新查重，禁止吞异常留下孤立消息。事务成功提交后才发布 message.created。定期清理满 24h 的记录。
+6. 工作台先校验权限，调用时加入同一事务。仅新发送且带问题才写 wb_question_reply、更新状态；有问题的重放须核对原关联，缺失或不符返回 409。新发送写 WORKBENCH_REPLY_SENT。任一步失败全部回滚，禁止先发通知。
 
 ---
 
@@ -193,17 +191,17 @@ POST /api/agent/sessions/{id}/runs  → 校验/落用户消息 → 创建 agent_
 AgentRuntime（线程池异步执行）：
   1. 解析 contextRefs（服务端重新校验可见性）
   2. 选择 Skill（若 run.skill_id 为空则用默认/管理员配置或入口指定），确定 allowedTools
-  3. loop（step <= maxSteps，默认 8；总超时默认 120s）：
+  3. loop（step <= maxSteps，默认 8；累计执行预算默认 120s，不含审批等待）：
      - 调 LLM 流式；文本增量写 agent_trace_event(text_delta) 并经 SSE 推送
      - 若模型返回 tool_calls：
          a. 校验 tool 在白名单、参数符合 JSON Schema → 写 agent_tool_call(PROPOSED)
          b. readOnly=true：置 EXECUTING → 调对应领域服务（CurrentUser）→ 写结果/摘要 → SUCCEEDED/FAILED
-         c. readOnly=false：写 ToolCall(PENDING_APPROVAL) + agent_tool_approval(PENDING, expires_at=now+10m)
+         c. readOnly=false：写 ToolCall(PENDING_APPROVAL) + agent_tool_approval(decision=NULL, expires_at=now+10m)
             → Run 置 WAITING_APPROVAL → SSE 发 approval_required（含审批摘要，不暴露敏感参数）
-            → 等待 ApprovalService 信号（同一 JVM 内 CompletableFuture；超时/取消则 CANCELLED）
-            → 用户 confirm：再次校验用户=Run.user、未过期、未决策 → 执行领域服务（参数/权限再校验）
-            → 写审计；ToolCall → SUCCEEDED/FAILED；Approval → APPROVED
-            → 用户 reject/超时：ToolCall → CANCELLED/REJECTED；无业务数据写入；把拒绝结果作为 observation 回给模型
+            → 持久化挂起状态并释放工作线程；决策或过期时通过 ApprovalService 恢复
+            → 本人 confirm/reject 与到期扫描在事务内按 Run、审批单顺序锁行，校验所属、状态和过期时间，条件更新 decision IS NULL；同一决策只唤醒一次
+            → confirm 先持久化 APPROVED，执行方以 APPROVED → EXECUTING 条件更新领取，重载当前用户并重新校验权限和参数。领取、领域写入、成功状态、审计同一事务，失败回滚后另记 FAILED，不自动重试
+            → reject 或过期记 REJECTED，工具分别置 REJECTED 或 CANCELLED，不写业务数据。取消 Run 同时关闭待审批单，终态禁止恢复
          d. 将 tool_result 摘要回填给模型消息，继续 loop
      - 若模型返回普通文本结束：
          保存 assistant 消息 → Run SUCCEEDED → SSE run_finished
@@ -221,8 +219,8 @@ AgentRuntime（线程池异步执行）：
 - 执行上下文 `ToolContext { CurrentUser, runId, toolCallId, approvalId? }`；Handler 禁止接受请求体传入的 userId/role 作为权限依据。
 - 参数校验：Jackson + JSON Schema 校验；额外领域校验（如 eventId 可见、负责人账号 ACTIVE、dueDate 格式）。校验失败写 `ToolCall FAILED` + 结构化错误返回给模型，不抛出 500 给前端。
 - Tool ↔ 领域服务映射：
-  - `analyze_event` → `astra-workbench.WorkbenchQueryService.analyzeEvent(CurrentUser, eventId, focus)`（只读、可见性裁剪）；
-  - `summarize_conversation` → `astra-core.MessageQueryService.visibleMessages(CurrentUser, conversationId, messageIds?, timeRange?)`（只读；返回可见消息供 LLM 总结，截断/分页防超 token；结果附引用）；
+  - `analyze_event` → `astra-workbench.WorkbenchQueryService.analyzeEvent(CurrentUser, eventId)`（只读、可见性裁剪）；
+  - `summarize_conversation` → `astra-core.MessageQuery.visibleMessages(CurrentUser, conversationId, messageIds, from, to, limit)`（只读；返回可见消息供 LLM 总结，截断/分页防超 token；结果附引用）；
   - `draft_reply` → 基于上下文读取服务（workbench/chat）+ LLM 生成草稿（只读，不发送）；
   - `create_question` → `astra-workbench.QuestionCommandService.create(CurrentUser, cmd)`（写入，需审批）；
   - `create_task` → `astra-workbench.TaskCommandService.create(CurrentUser, cmd)`（写入，需审批）。
@@ -233,15 +231,15 @@ AgentRuntime（线程池异步执行）：
 
 - 请求格式遵循 OpenAI Chat Completions：`model / messages / tools / tool_choice / temperature / max_tokens / stream=true`；`base_url` 拼接 `/chat/completions`（兼容带或不带 `/v1`，由配置规范化）。
 - 流式解析：WebClient 读取 `text/event-stream` 的 `data:` 行；累积 tool_calls 分片（index/id/function.name/arguments 分片拼接）；直到 `finish_reason` 或 `[DONE]`；解析异常/上游超时按 Run FAILED 处理并推送错误事件。
-- 超时：连接/首包超时 15s、整体 Run 120s（可配置）；LLM 错误重试仅限连接级瞬时错误（1 次，且未产生任何 tool_call/内容前）；写入失败不自动重试以免重复执行。
+- 超时：连接/首包超时 15s、Run 累计执行 120s（不含审批等待）（可配置）；LLM 错误重试仅限连接级瞬时错误（1 次，且未产生任何 tool_call/内容前）；写入失败不自动重试以免重复执行。
 - 模型上下文裁剪：只携带会话历史最近 N 条（如 20 条）+ 当前 context 摘要；Tool 返回内容按配置截断；系统提示由基础常量 + Skill 模板构造；不将评测/敏感数据放进 prompt。
 
 ---
 
-### 4.4 并行开发的契约工具
+### 4.5 并行开发的契约工具
 
 - HTTP 和 SSE 数据字段以 OpenAPI 为准。前端开发依赖 openapi-typescript 7 生成类型，yaml 2 解析契约用于 CI，ESLint 9 + typescript-eslint 8 + eslint-plugin-vue 9 检查代码。均不进入生产包。
-- Java 17 接口与 record 直接编译，使用 JUnit、Mockito 和 ArchUnit 1.3.0 检查模块依赖。公共变更由验收分支集中提交，评审与接入顺序见 parallel-development.md。
+- Java 17 接口与 record 直接编译，使用父 POM 的测试依赖 JUnit、Mockito 和 app 测试中的 ArchUnit 1.3.0、Testcontainers MySQL 检查模块依赖。公共变更由验收分支集中提交，评审与接入顺序见 parallel-development.md。
 
 ## 5. 实时通道与 SSE 设计
 
@@ -260,10 +258,10 @@ P0 统一采用 **REST 写入 + SSE 服务端推送**；不引入 WebSocket。
 
 ### 5.2 Agent Run SSE
 
-- 端点：`GET /api/agent/runs/{runId}/stream?afterSeq=N`；事件字段 `id`（=seq）、`event`（trace_type）、`data`（JSON，与 `agent_trace_event.payload` 对应）。
+- 端点：`GET /api/agent/runs/{runId}/stream?afterSeq=N`；事件字段 `id`（=seq）、`event`（trace_type）、`data`（完整 AgentTraceEvent JSON，含 runId、seq、type、payload、createdAt）。
 - 事件类型：`run_started`、`status`（如 thinking/tool_running）、`text_delta`、`text`（完整分段可选）、`tool_call`、`tool_result`、`approval_required`、`approval_decided`、`error`、`run_finished`。
 - 连接生命周期：Run 结束后服务端发送 `run_finished` 并关闭；审批等待期间保持连接（心跳保活）；如连接断开，前端重连后 `afterSeq` 重放已持久化事件并继续接收。
-- 审批卡片数据：`approval_required` 事件携带 `approvalId、toolCallId、toolName、summary（参数摘要/目标对象）、expiresAt（可选不下发倒计时）`；用户操作调用 REST confirm/reject，不通过 SSE 反向上行。
+- 审批卡片数据：`approval_required` 事件携带 `approvalId、toolCallId、toolName、summary（参数摘要/目标对象）、expiresAt（必传）`；用户操作调用 REST confirm/reject，不通过 SSE 反向上行。
 
 ### 5.3 SSE 通用约定
 
@@ -414,13 +412,13 @@ P0 统一采用 **REST 写入 + SSE 服务端推送**；不引入 WebSocket。
 |---|---|---|
 | TD-01 | Java 版本 | Java 17 LTS（Spring Boot 3.3+）；团队统一后可升 21 |
 | TD-02 | 持久层 | MyBatis-Plus 3.5.x + XML；不引入 JPA |
-| TD-03 | 数据库迁移 | Flyway；`database/01_schema.sql` 作为 V1 基线；样例不进生产 |
+| TD-03 | 数据库迁移 | Flyway；初始结构 V1，后续增量迁移；样例不进生产 |
 | TD-04 | 聊天/Agent 实时通道 | 统一 SSE（REST 发送 + SSE 推送）；不引入 WebSocket；前端 `fetch-event-source` |
 | TD-05 | Agent Harness | 自研轻量 Harness（ToolRegistry + 状态机 + 审批 + trace），不使用完整 Agent 框架；WebClient 调 OpenAI 兼容接口 |
 | TD-06 | 前端 UI 基础库 | Element Plus（按需）+ 自定义业务组件；Ant Design Vue/Naive UI 不引入 |
 | TD-07 | Markdown/SSE 前端依赖 | `markdown-it` + `DOMPurify`；`@microsoft/fetch-event-source` |
 | TD-08 | API Key 加密 | AES-256-GCM + 环境变量主密钥；DB 存密文；接口只返回掩码 |
 | TD-09 | 集成测试数据库/环境 | Testcontainers MySQL 8 + Redis；不让 CI 依赖 H2 或本机库 |
-| TD-10 | 审批 TTL/超时 | 审批 10 分钟、Run 总超时 120 秒、最大 8 步（均可配置），由 Harness 定时扫描与前端可取消配合 |
+| TD-10 | 审批 TTL/超时 | 审批 10 分钟、Run 累计执行 120 秒（不含审批等待）、最大 8 步（均可配置），由 Harness 定时扫描与前端可取消配合 |
 
 以上默认项评审确认后写入开发约束（步骤 7）；若需调整（例如换用 Spring AI、改用 WebSocket、选其他 UI 库），请先更新本方案再进入编码。

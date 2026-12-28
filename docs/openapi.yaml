@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Astra API
-  version: 0.1.0
+  version: 0.2.0
   description: >
     Astra 事件协同办公基础版 P0 接口契约（步骤 5）。
     约定：除登录外的接口均需 Bearer JWT；同步接口统一响应包裹为
@@ -31,6 +31,7 @@ security:
 paths:
   /api/auth/login:
     post:
+      operationId: login
       tags: [Auth]
       summary: 账号密码登录
       security: []
@@ -57,6 +58,7 @@ paths:
         '500': {$ref: '#/components/responses/ServerError'}
   /api/auth/me:
     get:
+      operationId: getCurrentUser
       tags: [Auth]
       summary: 获取当前登录用户信息
       responses:
@@ -74,6 +76,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
   /api/auth/logout:
     post:
+      operationId: logout
       tags: [Auth]
       summary: 退出登录（客户端清除令牌；服务端记录审计）
       responses:
@@ -86,6 +89,7 @@ paths:
 
   /api/directory/departments:
     get:
+      operationId: listDepartments
       tags: [Directory]
       summary: 部门列表（含成员数）
       responses:
@@ -105,6 +109,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
   /api/directory/users:
     get:
+      operationId: listDirectoryUsers
       tags: [Directory]
       summary: 人员列表/搜索
       parameters:
@@ -130,6 +135,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/directory/users/{userId}:
     get:
+      operationId: getUserProfile
       tags: [Directory]
       summary: 人员资料卡
       parameters:
@@ -150,6 +156,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/directory/groups:
     get:
+      operationId: listGroups
       tags: [Directory]
       summary: 当前用户可读群聊列表
       parameters:
@@ -172,6 +179,7 @@ paths:
 
   /api/conversations:
     get:
+      operationId: listConversations
       tags: [Chat]
       summary: 我的会话列表（含筛选/搜索）
       parameters:
@@ -196,6 +204,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
   /api/conversations/direct:
     post:
+      operationId: openDirectConversation
       tags: [Chat]
       summary: 获取或创建与指定用户的单聊
       requestBody:
@@ -221,8 +230,9 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/conversations/{conversationId}:
     get:
+      operationId: getConversation
       tags: [Chat]
-      summary: 会话信息（成员、相关事项摘要）
+      summary: 会话信息（成员、可见消息数）
       parameters:
         - $ref: '#/components/parameters/conversationId'
       responses:
@@ -242,6 +252,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/conversations/{conversationId}/messages:
     get:
+      operationId: listMessages
       tags: [Chat]
       summary: 会话消息（游标分页）
       parameters:
@@ -252,7 +263,7 @@ paths:
           schema: {type: integer, format: int64}
         - name: afterId
           in: query
-          description: 返回此消息 id 之后（更新）的消息
+          description: 与 beforeId 互斥，按 id 升序取大于此值的首批消息，按 nextAfterId 续拉
           schema: {type: integer, format: int64}
         - name: limit
           in: query
@@ -273,6 +284,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
     post:
+      operationId: sendMessage
       tags: [Chat]
       summary: 发送消息（普通聊天；支持引用、@；幂等）
       description: >
@@ -306,6 +318,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
   /api/messages/{messageId}:
     get:
+      operationId: getMessageContext
       tags: [Chat]
       summary: 获取可见消息及其上下文（来源消息查看）
       parameters:
@@ -333,17 +346,14 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/chat/stream:
     get:
+      operationId: streamChat
       tags: [Chat]
       summary: 聊天事件 SSE 推送（message.created 等）
       description: >
         text/event-stream。事件类型：message.created（payload: {conversationId, messageId, senderId, sentAt}）、
         conversation.updated（可选）；心跳为注释帧。客户端重连后可调用 REST 拉取增量兜底；
         service 使用 REST 发送消息，不通过 SSE 上行。
-      parameters:
-        - name: afterEventId
-          in: query
-          required: false
-          schema: {type: integer, format: int64}
+      x-event-schema: {$ref: '#/components/schemas/ChatEvent'}
       responses:
         '200':
           description: SSE 流
@@ -352,8 +362,34 @@ paths:
               schema: {type: string}
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+  /api/workbench/conversations/{conversationId}/questions:
+    get:
+      operationId: listConversationQuestions
+      tags: [Workbench]
+      summary: 会话信息弹层的相关事项
+      description: 先校验会话成员身份，再按可见来源或答复消息关联问题，去重后按问题 id 降序。不得返回不可见问题或其他会话的答复 id。
+      parameters:
+        - $ref: '#/components/parameters/conversationId'
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: 可见相关问题
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponseBase'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: {$ref: '#/components/schemas/ConversationQuestionPage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
   /api/workbench/events:
     get:
+      operationId: listWorkbenchEvents
       tags: [Workbench]
       summary: 工作台事件列表（分类/搜索/分页）
       parameters:
@@ -379,13 +415,14 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/workbench/items/{itemType}/{itemId}:
     get:
+      operationId: getWorkbenchItem
       tags: [Workbench]
       summary: 工作台事件/独立问题详情
       parameters:
         - name: itemType
           in: path
           required: true
-          schema: {type: string, enum: [event, question]}
+          schema: {$ref: '#/components/schemas/WorkbenchItemType'}
         - name: itemId
           in: path
           required: true
@@ -407,9 +444,10 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/workbench/replies:
     post:
+      operationId: replyInWorkbench
       tags: [Workbench]
       summary: 工作台回复（真实发送消息；绑定问题即置为已回复；幂等）
-      description: 受 BR-13 幂等保护；同一发送人/目标会话/引用/正文在时间窗内重复提交返回已有消息与问题状态，不重复写库/改状态/审计。
+      description: 重复提交返回已有消息和实际绑定的问题。相同消息去重命中但问题或其他参数不一致时返回 409，禁止补绑。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -433,8 +471,10 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
   /api/workbench/tasks/{taskId}/personal-todo:
     put:
+      operationId: upsertPersonalTodo
       tags: [Workbench]
       summary: 加入/编辑个人待办（仅任务负责人本人且任务未完成）
       parameters:
@@ -462,6 +502,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
     delete:
+      operationId: deletePersonalTodo
       tags: [Workbench]
       summary: 取消个人待办
       parameters:
@@ -478,6 +519,7 @@ paths:
 
   /api/agent/sessions:
     get:
+      operationId: listAgentSessions
       tags: [Agent]
       summary: 我的 Agent 会话历史
       parameters:
@@ -498,6 +540,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
     post:
+      operationId: createAgentSession
       tags: [Agent]
       summary: 新建 Agent 会话
       requestBody:
@@ -522,9 +565,14 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/agent/sessions/{sessionId}:
     get:
+      operationId: getAgentSession
       tags: [Agent]
       summary: 获取 Agent 会话详情（消息历史）
       parameters:
+        - name: beforeMessageId
+          in: query
+          description: 不含该 id，缺省从最新页开始
+          schema: {type: integer, format: int64, minimum: 1}
         - $ref: '#/components/parameters/agentSessionId'
       responses:
         '200':
@@ -542,6 +590,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
     delete:
+      operationId: deleteAgentSession
       tags: [Agent]
       summary: 删除自己的 Agent 会话历史
       parameters:
@@ -557,6 +606,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/agent/sessions/{sessionId}/runs:
     post:
+      operationId: createAgentRun
       tags: [Agent]
       summary: 创建一次 Agent 运行（异步执行；随后订阅 SSE）
       parameters:
@@ -586,6 +636,7 @@ paths:
         '429': {$ref: '#/components/responses/TooManyRequests'}
   /api/agent/runs/{runId}:
     get:
+      operationId: getAgentRun
       tags: [Agent]
       summary: 查询运行状态与执行过程（断线重连/回看兜底）
       parameters:
@@ -607,6 +658,8 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/agent/runs/{runId}/stream:
     get:
+      operationId: streamAgentRun
+      x-event-schema: {$ref: '#/components/schemas/AgentTraceEvent'}
       tags: [Agent]
       summary: 订阅 Agent 运行 SSE 流（支持 afterSeq 回放）
       description: >
@@ -630,6 +683,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/agent/runs/{runId}/cancel:
     post:
+      operationId: cancelAgentRun
       tags: [Agent]
       summary: 取消运行（含审批等待中的运行）
       parameters:
@@ -652,6 +706,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
   /api/agent/approvals/{approvalId}/confirm:
     post:
+      operationId: confirmApproval
       tags: [Agent]
       summary: 用户确认执行写入 Tool（仅 Run 所属用户；幂等）
       parameters:
@@ -674,6 +729,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
   /api/agent/approvals/{approvalId}/reject:
     post:
+      operationId: rejectApproval
       tags: [Agent]
       summary: 用户取消写入 Tool 执行（不写业务数据；幂等）
       parameters:
@@ -702,6 +758,7 @@ paths:
 
   /api/admin/users:
     get:
+      operationId: listAdminUsers
       tags: [Admin]
       summary: 账号列表与统计（仅系统管理员）
       parameters:
@@ -730,6 +787,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/admin/users/{userId}/status:
     patch:
+      operationId: changeAccountStatus
       tags: [Admin]
       summary: 启用/停用账号
       parameters:
@@ -758,6 +816,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
   /api/admin/users/{userId}/role:
     patch:
+      operationId: changeAccountRole
       tags: [Admin]
       summary: 修改账号角色（不能移除最后一个系统管理员）
       parameters:
@@ -786,6 +845,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
   /api/admin/skills:
     get:
+      operationId: listSkills
       tags: [Admin]
       summary: Skill 列表
       responses:
@@ -805,6 +865,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
     post:
+      operationId: createSkill
       tags: [Admin]
       summary: 新建 Skill
       requestBody:
@@ -830,6 +891,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
   /api/admin/skills/{skillId}:
     put:
+      operationId: updateSkill
       tags: [Admin]
       summary: 编辑 Skill
       parameters:
@@ -858,6 +920,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
   /api/admin/skills/{skillId}/enabled:
     patch:
+      operationId: toggleSkill
       tags: [Admin]
       summary: 启用/停用 Skill
       parameters:
@@ -884,6 +947,7 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
   /api/admin/model-config:
     get:
+      operationId: getModelConfig
       tags: [Admin]
       summary: 获取模型配置（API Key 脱敏）
       responses:
@@ -901,6 +965,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
     put:
+      operationId: updateModelConfig
       tags: [Admin]
       summary: 更新模型配置（apiKey 省略表示不修改）
       requestBody:
@@ -925,6 +990,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/admin/model-config/test:
     post:
+      operationId: testModelConfig
       tags: [Admin]
       summary: 测试模型连通性（可传临时参数，不返回 Key）
       requestBody:
@@ -949,6 +1015,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/admin/audit-logs:
     get:
+      operationId: listAuditLogs
       tags: [Admin]
       summary: 审计日志列表（只读，筛选/分页）
       parameters:
@@ -963,7 +1030,7 @@ paths:
           schema: {type: integer, format: int64}
         - name: actionType
           in: query
-          schema: {type: string}
+          schema: {$ref: '#/components/schemas/AuditAction'}
         - $ref: '#/components/parameters/q'
         - $ref: '#/components/parameters/page'
         - $ref: '#/components/parameters/pageSize'
@@ -992,7 +1059,7 @@ components:
     q:
       name: q
       in: query
-      description: 关键词搜索
+      description: 人员查姓名/部门/岗位/角色/账号，群聊和会话查名称/编号/最近可见消息摘要，工作台查事件编号/标题/进展/问题编号与文本/任务编号与文本/相关人姓名/可见消息编号与摘要，审计查动作/摘要/请求号/目标。
       schema: {type: string, maxLength: 100}
     page:
       name: page
@@ -1007,7 +1074,7 @@ components:
       in: header
       required: false
       description: 客户端可选幂等键；服务端同时按 BR-13 计算去重（发送人+目标会话+引用+正文+时间窗）
-      schema: {type: string, maxLength: 128}
+      schema: {type: string, minLength: 1, maxLength: 128}
     userId:
       name: userId
       in: path
@@ -1085,24 +1152,35 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ApiError'}
   schemas:
+    ErrorCode:
+      type: string
+      enum: [BAD_REQUEST, VALIDATION_ERROR, UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, NOT_FOUND, CONFLICT, APPROVAL_ALREADY_DECIDED, AGENT_RUN_ACTIVE, RATE_LIMITED, AGENT_BUSY, INTERNAL_ERROR, LLM_UPSTREAM_ERROR]
+    AuditAction:
+      type: string
+      enum: [AUTH_LOGIN, AUTH_LOGIN_FAILED, AUTH_LOGOUT, ACCESS_DENIED, ACCOUNT_ENABLED, ACCOUNT_DISABLED, ACCOUNT_ROLE_CHANGED, DIRECT_CREATED, MESSAGE_SENT, WORKBENCH_REPLY_SENT, QUESTION_CREATED, QUESTION_REPLIED, QUESTION_RESOLVED, TASK_CREATED, PERSONAL_TODO_UPSERTED, PERSONAL_TODO_DELETED, SKILL_CREATED, SKILL_UPDATED, SKILL_TOGGLED, MODEL_CONFIG_UPDATED, MODEL_CONFIG_TESTED, AGENT_SESSION_CREATED, AGENT_SESSION_DELETED, AGENT_RUN_STARTED, AGENT_RUN_FINISHED, AGENT_RUN_CANCELLED, AGENT_TOOL_APPROVED, AGENT_TOOL_REJECTED, AGENT_TOOL_EXECUTED, DATA_IMPORT]
+    AuditTarget:
+      type: string
+      nullable: true
+      enum: [USER, CONVERSATION, MESSAGE, EVENT, QUESTION, TASK, PERSONAL_TODO, SKILL, MODEL_CONFIG, AGENT_SESSION, AGENT_RUN, AGENT_TOOL_CALL, null]
     ApiResponseBase:
       type: object
       required: [code, message, requestId]
       properties:
-        code: {type: string, example: OK}
+        code: {type: string, enum: [OK]}
         message: {type: string, example: 成功}
         requestId: {type: string, example: req_01J...}
     EmptyResponse:
       allOf:
         - $ref: '#/components/schemas/ApiResponseBase'
         - type: object
+          required: [data]
           properties:
-            data: {nullable: true}
+            data: {type: object, nullable: true, enum: [null]}
     ApiError:
       type: object
       required: [code, message, requestId]
       properties:
-        code: {type: string, example: FORBIDDEN}
+        code: {$ref: '#/components/schemas/ErrorCode'}
         message: {type: string, example: 无权限执行该操作}
         requestId: {type: string}
         details:
@@ -1181,8 +1259,10 @@ components:
       allOf:
         - $ref: '#/components/schemas/UserSummary'
         - type: object
+          required: [sharedGroups]
           properties:
             sharedGroups:
+              description: 当前用户和目标用户共同可见的群聊，无交集或管理员返回空数组
               type: array
               items: {$ref: '#/components/schemas/GroupRef'}
     Department:
@@ -1212,6 +1292,7 @@ components:
         pageSize: {type: integer}
         total: {type: integer, format: int64}
     MessageBrief:
+      required: [id, code, senderId, senderName, contentPreview, sentAt]
       type: object
       properties:
         id: {type: integer, format: int64}
@@ -1222,14 +1303,15 @@ components:
         sentAt: {type: string, format: date-time}
     ConversationSummary:
       type: object
-      required: [id, code, type, name, memberCount, hasMention]
+      required: [id, code, type, name, memberCount, lastMessage, hasMention]
+      description: P0 不提供未读计数，空会话 lastMessage 为 null
       properties:
         id: {type: integer, format: int64}
         code: {type: string}
         type: {$ref: '#/components/schemas/ConversationType'}
         name: {type: string}
         memberCount: {type: integer}
-        lastMessage: {$ref: '#/components/schemas/MessageBrief'}
+        lastMessage: {anyOf: [{$ref: '#/components/schemas/MessageBrief'}, {type: object, nullable: true, enum: [null]}]}
         hasMention: {type: boolean, description: 当前用户在该会话近 30 条可见消息内是否被 @}
     ConversationDetail:
       type: object
@@ -1243,9 +1325,6 @@ components:
           type: array
           items: {$ref: '#/components/schemas/UserSummary'}
         visibleMessageCount: {type: integer}
-        relatedQuestions:
-          type: array
-          items: {$ref: '#/components/schemas/QuestionRef'}
     ConversationPage:
       type: object
       required: [items, page, pageSize, total]
@@ -1290,7 +1369,8 @@ components:
         items:
           type: array
           items: {$ref: '#/components/schemas/Message'}
-        hasMore: {type: boolean, description: 是否还有更早消息}
+        hasMore: {type: boolean, description: afterId 模式表示还有更新消息，其余模式表示还有更早消息}
+        nextAfterId: {type: integer, format: int64, nullable: true, description: 增量页末条 id，空页为 null}
         nextBeforeId: {type: integer, format: int64, nullable: true}
     MessageContext:
       type: object
@@ -1305,6 +1385,7 @@ components:
           type: array
           items: {$ref: '#/components/schemas/Message'}
     SendMessageRequest:
+      additionalProperties: false
       type: object
       description: 普通聊天消息请求；不包含 questionId。绑定问题的答复请使用 POST /api/workbench/replies。
       required: [content]
@@ -1316,22 +1397,55 @@ components:
           items: {type: integer, format: int64}
     SendMessageResult:
       type: object
-      required: [message]
+      required: [message, deduplicated]
       properties:
+        deduplicated: {type: boolean, description: 本次复用已有消息}
         message: {$ref: '#/components/schemas/Message'}
+    ConversationQuestionPage:
+      type: object
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/QuestionRef'
+              - type: object
+                required: [replyMessageIds]
+                properties:
+                  replyMessageIds:
+                    type: array
+                    items: {type: integer, format: int64}
+        page: {type: integer}
+        pageSize: {type: integer}
+        total: {type: integer, format: int64}
     QuestionRef:
       type: object
-      required: [id, code, title, status]
+      required: [id, code, title, status, eventId]
+      description: 独立问题或父事件不可见时 eventId 为 null
       properties:
         id: {type: integer, format: int64}
         code: {type: string}
         title: {type: string}
         status: {$ref: '#/components/schemas/QuestionStatus'}
+        eventId: {type: integer, format: int64, nullable: true}
+    WorkbenchItemType:
+      type: string
+      enum: [event, question]
+    WorkbenchCounts:
+      type: object
+      description: 可见性及 q 过滤后、分类和分页前计数。all = mine + other，pending 是全部可见匹配项中 pending=true 的项数。
+      required: [mine, other, all, pending]
+      properties:
+        mine: {type: integer, minimum: 0}
+        other: {type: integer, minimum: 0}
+        all: {type: integer, minimum: 0}
+        pending: {type: integer, minimum: 0}
     WorkbenchEventSummary:
       type: object
-      required: [itemType, itemId, code, title, pending, pendingTags, progressSummary, nextStep, evidenceTime, related]
+      required: [itemType, itemId, code, title, ownerName, pending, pendingTags, progressSummary, nextStep, evidenceTime, related]
       properties:
-        itemType: {type: string, enum: [EVENT, QUESTION]}
+        itemType: {$ref: '#/components/schemas/WorkbenchItemType'}
         itemId: {type: integer, format: int64}
         code: {type: string}
         title: {type: string}
@@ -1339,7 +1453,7 @@ components:
         pendingTags:
           type: array
           items: {type: string}
-          example: ["等我答 1", "我要做 2"]
+          example: ["等我答", "我要做"]
         progressSummary: {type: string}
         nextStep: {type: string}
         ownerName: {type: string}
@@ -1347,8 +1461,9 @@ components:
         related: {type: boolean, description: 与我相关（问题提问/处理人=我或任务负责人=我）}
     WorkbenchEventPage:
       type: object
-      required: [items, page, pageSize, total]
+      required: [items, page, pageSize, total, counts]
       properties:
+        counts: {$ref: '#/components/schemas/WorkbenchCounts'}
         items:
           type: array
           items: {$ref: '#/components/schemas/WorkbenchEventSummary'}
@@ -1357,11 +1472,12 @@ components:
         total: {type: integer, format: int64}
     EventEvidence:
       type: object
-      required: [id, messageId, messageCode, conversationId, senderId, senderName, sentAt, summary, stage, kind, useType]
+      required: [id, messageId, messageCode, conversationId, conversationName, senderId, senderName, sentAt, summary, stage, kind, useType]
       properties:
         id: {type: integer, format: int64}
         messageId: {type: integer, format: int64}
         messageCode: {type: string}
+        conversationName: {type: string}
         conversationId: {type: integer, format: int64}
         senderId: {type: integer, format: int64}
         senderName: {type: string}
@@ -1381,16 +1497,17 @@ components:
         createdAt: {type: string, format: date-time}
     Question:
       type: object
-      required: [id, code, title, questionText, askedBy, askedAt, status, kind, topic, sourceMessageIds, replies]
+      required: [id, code, eventId, eventCode, title, questionText, askedBy, askedAt, status, kind, topic, sourceMessageIds, replies]
       properties:
         id: {type: integer, format: int64}
         code: {type: string}
         eventId: {type: integer, format: int64, nullable: true}
+        eventCode: {type: string, nullable: true}
         title: {type: string}
         questionText: {type: string}
         askedBy: {$ref: '#/components/schemas/UserBrief'}
         askedAt: {type: string, format: date-time}
-        assignee: {$ref: '#/components/schemas/UserBrief', nullable: true}
+        assignee: {anyOf: [{$ref: '#/components/schemas/UserBrief'}, {type: object, nullable: true, enum: [null]}]}
         status: {$ref: '#/components/schemas/QuestionStatus'}
         kind: {type: string}
         topic: {type: string}
@@ -1421,45 +1538,62 @@ components:
         code: {type: string}
         eventId: {type: integer, format: int64}
         text: {type: string}
-        owner: {$ref: '#/components/schemas/UserBrief', nullable: true}
+        owner: {anyOf: [{$ref: '#/components/schemas/UserBrief'}, {type: object, nullable: true, enum: [null]}]}
         status: {$ref: '#/components/schemas/TaskStatus'}
         dueText: {type: string}
         completedAt: {type: string, format: date-time, nullable: true}
         sourceMessageIds:
           type: array
           items: {type: integer, format: int64}
-        personalTodo: {$ref: '#/components/schemas/PersonalTodo', nullable: true, description: 当前用户对该任务的个人待办}
-    WorkbenchDetail:
+        personalTodo: {anyOf: [{$ref: '#/components/schemas/PersonalTodo'}, {type: object, nullable: true, enum: [null]}], description: 当前用户对该任务的个人待办}
+    SourceMessageRef:
       type: object
-      required: [itemType, itemId, code, title, pendingTags, progress, nextStep, ownerName, related, questions, tasks, evidence]
+      required: [id, code, conversationId]
       properties:
-        itemType: {type: string, enum: [EVENT, QUESTION]}
+        id: {type: integer, format: int64}
+        code: {type: string}
+        conversationId: {type: integer, format: int64}
+    WorkbenchProgress:
+      type: object
+      required: [summary, evidenceTime, messageIds]
+      properties:
+        summary: {type: string}
+        evidenceTime: {type: string, format: date-time, nullable: true}
+        messageIds:
+          type: array
+          items: {type: integer, format: int64}
+    WorkbenchDetail:
+      description: event 返回可见聚合，eventId 等于 itemId。question 仅返回该问题，独立问题或父事件不可见时 eventId/eventCode 为空。此时及其他 question 详情的 tasks 和 evidence 均为空数组，来源见 questions[0].sourceMessageIds。
+      type: object
+      required: [itemType, itemId, eventId, code, title, pendingTags, progress, nextStep, ownerName, related, questions, tasks, evidence, sources]
+      properties:
+        itemType: {$ref: '#/components/schemas/WorkbenchItemType'}
         itemId: {type: integer, format: int64}
+        eventId: {type: integer, format: int64, nullable: true}
         code: {type: string}
         title: {type: string}
         state: {type: string}
         pendingTags:
           type: array
           items: {type: string}
-        progress:
-          type: object
-          required: [summary, evidenceTime, messageIds]
-          properties:
-            summary: {type: string}
-            evidenceTime: {type: string, format: date-time, nullable: true}
-            messageIds:
-              type: array
-              items: {type: integer, format: int64}
+        sources:
+          description: 进展、问题、答复、任务及证据引用的全部可见消息，按 id 去重，供编号展示与原文定位
+          type: array
+          items: {$ref: '#/components/schemas/SourceMessageRef'}
+        progress: {$ref: '#/components/schemas/WorkbenchProgress'}
         nextStep: {type: string}
         ownerName: {type: string}
         related: {type: boolean}
         questions:
+          description: 返回全部可见项，按 askedAt 降序，同值按 id 降序
           type: array
           items: {$ref: '#/components/schemas/Question'}
         tasks:
+          description: 返回全部可见项，按 id 降序，同值按 id 降序
           type: array
           items: {$ref: '#/components/schemas/Task'}
         evidence:
+          description: 返回全部可见项，按 sentAt 降序，同值按 id 降序
           type: array
           items: {$ref: '#/components/schemas/EventEvidence'}
     WorkbenchReplyRequest:
@@ -1479,8 +1613,9 @@ components:
           description: 引用证据消息；必须属于目标会话且当前用户可见
     WorkbenchReplyResult:
       type: object
-      required: [message]
+      required: [message, deduplicated]
       properties:
+        deduplicated: {type: boolean, description: 本次复用已有消息}
         message: {$ref: '#/components/schemas/Message'}
         question: {$ref: '#/components/schemas/QuestionRef'}
     PersonalTodoUpsertRequest:
@@ -1531,17 +1666,261 @@ components:
         endedAt: {type: string, format: date-time, nullable: true}
         errorCode: {type: string, nullable: true}
         errorMessage: {type: string, nullable: true}
-    AgentTraceEvent:
+    ToolReference:
+      description: TASK 必须携带可见父事件 eventId，QUESTION 无可见父事件时省略 eventId
       type: object
-      required: [seq, type, payload, createdAt]
+      additionalProperties: false
+      required: [type, id, code]
       properties:
+        eventId: {type: integer, format: int64}
+        type: {type: string, enum: [EVENT, QUESTION, TASK, CONVERSATION, MESSAGE]}
+        id: {type: integer, format: int64}
+        code: {type: string}
+    AgentToolCall:
+      type: object
+      additionalProperties: false
+      description: 参数仅展示脱敏摘要，无审批时 approvalId/expiresAt 为 null。仅 PENDING_APPROVAL 且未过期可操作。
+      required: [id, toolName, status, readOnly, argumentsSummary, resultSummary, approvalId, expiresAt, startedAt, endedAt]
+      properties:
+        id: {type: integer, format: int64}
+        toolName: {$ref: '#/components/schemas/ToolName'}
+        status: {$ref: '#/components/schemas/ToolCallStatus'}
+        readOnly: {type: boolean}
+        argumentsSummary: {type: string}
+        resultSummary: {type: string}
+        approvalId: {type: integer, format: int64, nullable: true}
+        expiresAt: {type: string, format: date-time, nullable: true}
+        startedAt: {type: string, format: date-time, nullable: true}
+        endedAt: {type: string, format: date-time, nullable: true}
+    MessageCreatedPayload:
+      type: object
+      additionalProperties: false
+      required: [conversationId, messageId, senderId, sentAt]
+      properties:
+        conversationId: {type: integer, format: int64}
+        messageId: {type: integer, format: int64}
+        senderId: {type: integer, format: int64}
+        sentAt: {type: string, format: date-time}
+    MessageCreatedEvent:
+      type: object
+      additionalProperties: false
+      required: [type, payload]
+      properties:
+        type: {type: string, enum: [message.created]}
+        payload: {$ref: '#/components/schemas/MessageCreatedPayload'}
+    ConversationUpdatedPayload:
+      type: object
+      additionalProperties: false
+      required: [conversationId, lastMessageAt]
+      properties:
+        conversationId: {type: integer, format: int64}
+        lastMessageAt: {type: string, format: date-time}
+    ConversationUpdatedEvent:
+      type: object
+      additionalProperties: false
+      required: [type, payload]
+      properties:
+        type: {type: string, enum: [conversation.updated]}
+        payload: {$ref: '#/components/schemas/ConversationUpdatedPayload'}
+    ChatEvent:
+      oneOf:
+        - $ref: '#/components/schemas/MessageCreatedEvent'
+        - $ref: '#/components/schemas/ConversationUpdatedEvent'
+    RunStartedPayload:
+      type: object
+      additionalProperties: false
+      required: [runId, sessionId]
+      properties:
+        runId: {type: integer, format: int64}
+        sessionId: {type: integer, format: int64}
+    RunStartedEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
         seq: {type: integer, minimum: 1}
-        type: {type: string, enum: [run_started, status, text_delta, text, tool_call, tool_result, approval_required, approval_decided, error, run_finished]}
-        payload: {type: object, additionalProperties: true}
         createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [run_started]}
+        payload: {$ref: '#/components/schemas/RunStartedPayload'}
+    StatusPayload:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string}
+        message: {type: string}
+    StatusEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [status]}
+        payload: {$ref: '#/components/schemas/StatusPayload'}
+    TextDeltaPayload:
+      type: object
+      additionalProperties: false
+      required: [delta]
+      properties:
+        delta: {type: string}
+    TextDeltaEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [text_delta]}
+        payload: {$ref: '#/components/schemas/TextDeltaPayload'}
+    TextPayload:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string}
+        messageId: {type: integer, format: int64}
+    TextEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [text]}
+        payload: {$ref: '#/components/schemas/TextPayload'}
+    ToolCallPayload:
+      type: object
+      additionalProperties: false
+      required: [toolCallId, toolName, readOnly, argumentsSummary]
+      properties:
+        toolCallId: {type: integer, format: int64}
+        toolName: {$ref: '#/components/schemas/ToolName'}
+        readOnly: {type: boolean}
+        argumentsSummary: {type: string}
+    ToolCallEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [tool_call]}
+        payload: {$ref: '#/components/schemas/ToolCallPayload'}
+    ToolResultPayload:
+      type: object
+      additionalProperties: false
+      required: [toolCallId, toolName, status, resultSummary]
+      properties:
+        toolCallId: {type: integer, format: int64}
+        toolName: {$ref: '#/components/schemas/ToolName'}
+        status: {$ref: '#/components/schemas/ToolCallStatus'}
+        resultSummary: {type: string}
+        refs: {type: array, items: {$ref: '#/components/schemas/ToolReference'}}
+    ToolResultEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [tool_result]}
+        payload: {$ref: '#/components/schemas/ToolResultPayload'}
+    ApprovalRequiredPayload:
+      type: object
+      additionalProperties: false
+      required: [approvalId, toolCallId, toolName, summary, expiresAt]
+      properties:
+        approvalId: {type: integer, format: int64}
+        toolCallId: {type: integer, format: int64}
+        toolName: {type: string, enum: [create_question, create_task]}
+        summary: {type: string}
+        expiresAt: {type: string, format: date-time}
+    ApprovalRequiredEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [approval_required]}
+        payload: {$ref: '#/components/schemas/ApprovalRequiredPayload'}
+    ApprovalDecidedPayload:
+      type: object
+      additionalProperties: false
+      required: [approvalId, decision, toolStatus]
+      properties:
+        approvalId: {type: integer, format: int64}
+        decision: {$ref: '#/components/schemas/ApprovalDecision'}
+        toolStatus: {$ref: '#/components/schemas/ToolCallStatus'}
+    ApprovalDecidedEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [approval_decided]}
+        payload: {$ref: '#/components/schemas/ApprovalDecidedPayload'}
+    ErrorPayload:
+      type: object
+      additionalProperties: false
+      required: [code, message, retryable]
+      properties:
+        code: {$ref: '#/components/schemas/ErrorCode'}
+        message: {type: string}
+        retryable: {type: boolean}
+    ErrorEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [error]}
+        payload: {$ref: '#/components/schemas/ErrorPayload'}
+    RunFinishedPayload:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [SUCCEEDED, FAILED, CANCELLED, TIMEOUT]}
+        messageId: {type: integer, format: int64}
+        errorCode: {$ref: '#/components/schemas/ErrorCode'}
+    RunFinishedEvent:
+      type: object
+      additionalProperties: false
+      required: [runId, seq, createdAt, type, payload]
+      properties:
+        runId: {type: integer, format: int64}
+        seq: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        type: {type: string, enum: [run_finished]}
+        payload: {$ref: '#/components/schemas/RunFinishedPayload'}
+    AgentTraceEvent:
+      oneOf:
+        - $ref: '#/components/schemas/RunStartedEvent'
+        - $ref: '#/components/schemas/StatusEvent'
+        - $ref: '#/components/schemas/TextDeltaEvent'
+        - $ref: '#/components/schemas/TextEvent'
+        - $ref: '#/components/schemas/ToolCallEvent'
+        - $ref: '#/components/schemas/ToolResultEvent'
+        - $ref: '#/components/schemas/ApprovalRequiredEvent'
+        - $ref: '#/components/schemas/ApprovalDecidedEvent'
+        - $ref: '#/components/schemas/ErrorEvent'
+        - $ref: '#/components/schemas/RunFinishedEvent'
     AgentRunDetail:
       type: object
-      required: [run, traceEvents]
+      required: [run, traceEvents, toolCalls]
       properties:
         run: {$ref: '#/components/schemas/AgentRunSummary'}
         traceEvents:
@@ -1549,23 +1928,20 @@ components:
           items: {$ref: '#/components/schemas/AgentTraceEvent'}
         toolCalls:
           type: array
-          items:
-            type: object
-            properties:
-              id: {type: integer, format: int64}
-              toolName: {type: string}
-              status: {$ref: '#/components/schemas/ToolCallStatus'}
-              readOnly: {type: boolean}
-              resultSummary: {type: string}
+          items: {$ref: '#/components/schemas/AgentToolCall'}
     AgentSessionDetail:
       type: object
-      required: [session, messages]
+      required: [session, messages, runs, nextBeforeMessageId]
       properties:
         session: {$ref: '#/components/schemas/AgentSession'}
+        nextBeforeMessageId: {type: integer, format: int64, nullable: true, description: 还有更早消息时为本页首条 id，否则为 null}
         messages:
+          description: 取最近 50 条，按 id 升序展示
+          maxItems: 50
           type: array
           items: {$ref: '#/components/schemas/AgentMessage'}
         runs:
+          description: 本页消息关联的运行，按 id 升序去重，首页另含活跃运行
           type: array
           items: {$ref: '#/components/schemas/AgentRunSummary'}
     AgentSessionPage:
@@ -1603,13 +1979,14 @@ components:
         sessionId: {type: integer, format: int64}
     ApprovalResult:
       type: object
-      required: [approvalId, toolCallId, decision, toolStatus, decidedAt]
+      required: [approvalId, toolCallId, decision, toolStatus, decidedAt, expiresAt]
       properties:
         approvalId: {type: integer, format: int64}
         toolCallId: {type: integer, format: int64}
         decision: {$ref: '#/components/schemas/ApprovalDecision'}
         toolStatus: {$ref: '#/components/schemas/ToolCallStatus'}
         decidedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
         message: {type: string}
     RejectApprovalRequest:
       type: object
@@ -1627,7 +2004,7 @@ components:
           type: array
           items: {$ref: '#/components/schemas/ToolName'}
         enabled: {type: boolean}
-        createdBy: {$ref: '#/components/schemas/UserBrief', nullable: true}
+        createdBy: {anyOf: [{$ref: '#/components/schemas/UserBrief'}, {type: object, nullable: true, enum: [null]}]}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
     SkillUpsertRequest:
@@ -1667,7 +2044,7 @@ components:
       properties:
         baseUrl: {type: string, format: uri, maxLength: 255, example: https://api.deepseek.com/v1}
         model: {type: string, minLength: 1, maxLength: 100}
-        apiKey: {type: string, format: password, maxLength: 500, description: 省略或 null 表示保持原 Key 不变}
+        apiKey: {type: string, nullable: true, format: password, maxLength: 500, description: 省略或 null 表示保持原 Key 不变}
         temperature: {type: number, format: double, minimum: 0, maximum: 2}
         maxTokens: {type: integer, minimum: 1, maximum: 32768}
         timeoutSeconds: {type: integer, minimum: 1, maximum: 600}
@@ -1732,8 +2109,8 @@ components:
         occurredAt: {type: string, format: date-time}
         actorId: {type: integer, format: int64, nullable: true}
         actorName: {type: string, nullable: true}
-        actionType: {type: string}
-        targetType: {type: string, nullable: true, description: 目标类型，如 USER / CONVERSATION / MESSAGE / QUESTION / TASK / SKILL / MODEL_CONFIG 等}
+        actionType: {$ref: '#/components/schemas/AuditAction'}
+        targetType: {$ref: '#/components/schemas/AuditTarget'}
         targetId: {type: integer, format: int64, nullable: true, description: 目标内部主键 id（多态引用，不建外键；无目标时为空）}
         targetCode: {type: string, nullable: true, description: 目标业务编号/名称（如 U011、Q-101、MA000001、TASK-001、SK-1、default）}
         summary: {type: string}

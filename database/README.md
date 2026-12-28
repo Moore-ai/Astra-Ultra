@@ -9,22 +9,15 @@
 | `01_schema.sql` | MySQL 8.0.16+ 建库建表 DDL（库名 `astra`；24 张表；模块前缀 `iam_*/chat_*/audit_*/wb_*/agent_*`） |
 | `02_seed_sample.sql` | 样例数据（由 `prototype/chat-data.js`、`prototype/A/events.js` 与原型种子状态转换） |
 
-## 导入（开发/测试环境）
+## 导入（仅开发/测试）
+
+先创建空库并按 [后端说明](../backend/README.md) 启动应用执行 Flyway，再从仓库根目录连接指定测试库导入一次。下例库名 astra_test，须与应用连接一致。
 
 ```powershell
-# 01_schema.sql 会 DROP 同名表后重建，仅用于开发/测试库，不要对生产库执行
-mysql -u root -p < database/01_schema.sql
-mysql -u root -p astra < database/02_seed_sample.sql
+mysql --default-character-set=utf8mb4 -u root -p astra_test --execute="source database/02_seed_sample.sql"
 ```
 
-或一次性执行：
-
-```powershell
-Get-Content database\01_schema.sql -Raw -Encoding UTF8 | mysql -u root -p
-Get-Content database\02_seed_sample.sql -Raw -Encoding UTF8 | mysql -u root -p astra
-```
-
-> 说明：`02_seed_sample.sql` 会在 `FOREIGN_KEY_CHECKS=0` 下导入并在末尾恢复，避免 10,000 条消息自引用/多表顺序问题；导入前需保证已执行 `01_schema.sql`。
+seed 不切换数据库。脚本在导入期间关闭外键检查，重复执行会因主键冲突报错。请在独立新库复测。01_schema.sql 仅供脱离应用的设计验证，会删除同名表且不创建 Flyway 历史；不得对项目运行库执行。非空无历史的旧库先保留备份，另建新库。
 
 ## 样例数据概览
 
@@ -40,11 +33,4 @@ Get-Content database\02_seed_sample.sql -Raw -Encoding UTF8 | mysql -u root -p a
 1. `prototype/` 是只读参考，本目录 SQL 是设计基线与样例转换产物；正式 Flyway 迁移脚本统一放在 `backend/astra-app/src/main/resources/db/migration/`（`V{n}__{description}.sql`），后续调整表结构请新增迁移文件并同步更新 `docs/database-design.md` 与本目录基线/样例，不要回改原型。
 2. 样例数据剔除原型已确认不用的功能/模拟数据（工单、跨部门授权、身份切换、模拟状态等）。
 3. 样例问题答复中无 `mid` 的 8 条模拟回复不伪造消息，仅保留问题单与状态（详见 `docs/database-design.md` §7.2）。
-4. 本机如没有 MySQL，可用 Docker 临时验证（需 Docker daemon 运行）：
-
-```powershell
-docker run --rm -d --name astra-mysql-test -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=astra -p 13306:3306 mysql:8.0
-# 等待就绪后：
-docker exec -i astra-mysql-test mysql -uroot -ptest < database/01_schema.sql
-docker exec -i astra-mysql-test mysql -uroot -ptest astra < database/02_seed_sample.sql
-```
+4. 有 Docker 时可以直接运行后端 README 中的容器测试，自动使用独立 MySQL 实例。

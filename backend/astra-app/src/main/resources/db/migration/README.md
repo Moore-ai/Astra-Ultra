@@ -1,4 +1,3 @@
 # Flyway migrations
 
-正式 Flyway 迁移目录（`application.yml` 中 `classpath:db/migration`）。实现阶段将 `database/01_schema.sql` 转换为 `V1__baseline.sql`（去掉 `CREATE DATABASE`、`USE`、`DROP TABLE` 等 dev 初始化语句）后放入本目录。
-后续数据库变更统一在本目录新增 `V{n}__{description}.sql` 增量脚本；`database/01_schema.sql` / `database/02_seed_sample.sql` 仅作设计基线与样例参考，样例数据不进入生产迁移。
+应用从 `classpath:db/migration` 加载迁移。空库由 V1 建表，V2 补充消息防重字段。后续变更新增版本，版本号先与验收负责人协调。禁止重写已执行的文件。样例数据单独导入测试库，见 [数据库说明](../../../../../../../database/README.md)。

@@ -21,12 +21,6 @@ src/
 
 - 依赖清单依据 `docs/technical-design.md` §1：Vue 3、Vue Router、Pinia、Element Plus（按需引入）、Axios、@microsoft/fetch-event-source、markdown-it、DOMPurify、dayjs；测试使用 Vitest。
 - `src/styles/tokens.css` 仅为占位，实现时以 `docs/design-tokens.json` 为准。
-- 当前未包含 ESLint/Playwright 配置，将在 M0 工程化阶段按步骤 7 约束文档补齐。
-- 安装与启动（需 Node 20+）：
-
-```powershell
-cd frontend
-npm install
-npm run dev      # http://localhost:5173，/api 代理到 http://localhost:8080
-npm run build
-```
+- 推荐 Node 24.15+。在 frontend 运行 `npm ci`，开发使用 `npm run dev`，Vite 将 /api 代理到 localhost:8080。
+- `npm run verify` 串行检查 OpenAPI、生成类型、ESLint、Vitest 和包含 vue-tsc 的构建。契约调整后运行 `npm run api:generate` 并提交生成文件。用 `import type { operations, components } from './generated'` 在 src/api 内引用。
+- 后续接入 Playwright。跨组约定见 [并行开发指南](../docs/parallel-development.md)。

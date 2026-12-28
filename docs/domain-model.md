@@ -137,7 +137,7 @@
 - **会话排序**：按最后一条消息时间倒序；无消息会话按创建时间。
 - **消息搜索**：`FR-MSG-09` 只做会话级搜索（会话名、业务编号、最近一条消息摘要关键字）；历史消息全文检索不在 P0。
 - **发送幂等**（BR-13）：同一发送人、目标会话、引用、正文在幂等窗口内重复请求，不生成新消息并返回第一次的消息结果；前端双击/重试不产生重复消息。
-- **问题答复联动**：`Message` 本身不感知问题单；`workbench` 的答复编排在事务中调用 `MessageService.send(...)` 并写入 `QuestionReply`、更新问题状态（见 §3.3、§5.3）。
+- **问题答复联动**：`Message` 本身不感知问题单；`workbench` 的答复编排在事务中调用 `MessageCommand.send(...)` 并写入 `QuestionReply`、更新问题状态（见 §3.3、§5.3）。
 - **@ 提及**：提交时只允许提及本会话的活跃成员，存储为提及用户 ID 集合；列表可按当前用户是否被 @ 过滤会话（`@我`）。
 - **无 P0 能力**：撤回、已读回执、未读计数强一致、附件/图片/语音、编辑/删除、会商群自动创建。
 
@@ -190,7 +190,7 @@
 - **答复流程（FR-WB-06 / FR-MSG-10 / BR-14）**：
   - 入口：工作台回复区或绑定问题的会话弹窗；必须选择已有可写会话（原群或私聊/任意可写会话），不自动建群；
   - 校验：当前用户可写目标会话；引用的证据（若有）属于目标会话且当前位置可读；校验失败不发送；
-  - 由 workbench 编排并在**同一事务**中：调用 core `MessageService.send`（幂等发送普通消息，core 不接触 `wb_*` 表、不接收 `questionId`）→ 写 `QuestionReply` → 若 `questionId` 非空则把问题状态置为 `REPLIED` 并更新 `updatedAt` → 记录审计；
+  - 由 workbench 编排并在**同一事务**中：调用 core `MessageCommand.send`（幂等发送普通消息，core 不接触 `wb_*` 表、不接收 `questionId`）→ 若 `questionId` 非空则写 `QuestionReply` 并把问题状态置为 `REPLIED` 并更新 `updatedAt` → 记录审计；
   - 重复提交按幂等规则返回已有结果，不重复创建 `QuestionReply`/状态变更；
   - 普通聊天消息（core 发消息接口或未经 workbench 问题答复编排）不改变问题状态。
 - **Task 创建**（P0 来源）：
@@ -227,14 +227,14 @@
 | Tool 名 | 只读/写入 | 执行的领域服务（跨模块调用） | 关键权限/规则 |
 |---|---|---|---|
 | `analyze_event` | 只读 | `astra-workbench` 的 `WorkbenchQueryService`（事件详情/分析视图） | 只返回当前用户可见的事件/证据/问题/任务；忽略/拒绝不可见 eventId |
-| `summarize_conversation` | 只读 | `astra-core` 的 `MessageService`（可见消息）+ LLM 总结 | 仅当前用户所属会话；可选 `messageIds` / `timeRange`；结果附引用消息编号或明确缺项 |
+| `summarize_conversation` | 只读 | `astra-core` 的 `MessageQuery`（可见消息）+ LLM 总结 | 仅当前用户所属会话；可选 `messageIds` / `timeRange`；结果附引用消息编号或明确缺项 |
 | `draft_reply` | 只读（生成草稿） | `astra-workbench` / `astra-core` 上下文查询 + LLM | 只生成草稿不发送；引用必须为当前用户可见消息；可在结果附建议受众/证据 |
 | `create_question` | 写入（需审批） | `astra-workbench` 的 `QuestionCommandService` | 校验事件/来源消息可见、处理人有效；用户确认后执行；审计 |
 | `create_task` | 写入（需审批） | `astra-workbench` 的 `TaskCommandService` | 校验事件/来源消息可见、负责人有效、期限格式；确认后执行；审计 |
 
 - Tool 接口约定：`name + description + inputSchema(JSON Schema) + readOnly`；执行输入包含 `CurrentUser`、`ToolContext(runId, callId, approval)`；输出 `ToolResult(success, summary, data, refs)`；错误统一为结构化错误码/信息，供 Agent 与前端展示。
 - 后续扩展 Tool（搜索消息、创建事件、看板问数等）只扩展注册表与对应模块服务，不改 Harness 主流程。
-- **执行过程展示**：运行中通过 SSE 向前端推送 `AgentTraceEvent` 对应的流式事件（文本增量、状态、Tool 调用/结果摘要、审批请求、错误、完成）；结束时落库，支持会话内回看；对模型隐藏推理不展示。
+- **执行过程展示**：运行中通过 SSE 向前端推送 `AgentTraceEvent` 对应的流式事件（文本增量、状态、Tool 调用/结果摘要、审批请求、错误、完成）；每条先持久化再发布，支持会话内回看；对模型隐藏推理不展示。
 
 #### 3.4.4 Harness 核心流程
 
@@ -265,7 +265,7 @@
 |---|---|
 | id、occurredAt | 发生时间 |
 | actorId（可空=系统） | 操作人用户 ID；Agent 写入为确认执行的用户 ID |
-| actionType | 枚举/约定字符串，如 `AUTH_LOGIN_FAILED`、`ACCOUNT_DISABLED`、`ACCOUNT_ROLE_CHANGED`、`MESSAGE_SENT`、`WORKBENCH_REPLY_SENT`、`QUESTION_CREATED`、`TASK_CREATED`、`PERSONAL_TODO_...`、`SKILL_CREATED/UPDATED/TOGGLED`、`MODEL_CONFIG_UPDATED`、`AGENT_RUN_...`、`AGENT_TOOL_APPROVED/REJECTED`、`DATA_IMPORT` 等 |
+| actionType | 取值见 openapi.yaml 的 AuditAction，与 core.api.AuditAction 同步 |
 | targetType / targetId / targetCode | targetType：目标类型（USER/CONVERSATION/MESSAGE/QUESTION/TASK/SKILL/MODEL_CONFIG 等）；targetId：目标内部数字主键（BIGINT，可空、多态不建外键）；targetCode：目标业务编号/名称（如 U011、Q-101、MA000001、TASK-001、SK-1、default） |
 | summary | 脱敏摘要，不保存完整业务消息正文/密钥/Prompt 原文 |
 | result | `SUCCESS / FAILED / DENIED`（可空） |
@@ -340,10 +340,10 @@
   1. 校验当前用户：ACTIVE、非 ADMIN、可写目标会话（调用 core 权限接口）
   2. 校验事件可见/问题可见/引用证据属于目标会话且可见；校验目标为已有可写会话（不建会商群）
   3. 事务开始：
-       a. core.MessageService.send(currentUser, targetConversationId, content, replyTo?, mentions?, dedupeKey)
-       b. workbench 写入 QuestionReply(questionId, messageId)
+       a. core.MessageCommand.send(currentUser, command)；命中则核对原关联，跳过 b～d
+       b. 若 questionId 非空：workbench 写入 QuestionReply(questionId, messageId)
        c. 若 questionId 非空：QuestionThread.status = REPLIED, updatedAt = now
-       d. 写审计 WORKBENCH_REPLY_SENT（含消息 id、问题 id）
+       d. 写审计 WORKBENCH_REPLY_SENT（目标为消息，关联问题编号写入脱敏摘要）
      commit
   4. 返回消息 + 问题最新状态
 ```
@@ -355,7 +355,7 @@
 ### 5.4 Agent 事件分析（`@this` 只读）
 
 ```
-前端 Agent 弹窗输入 "@this 分析当前进展" + contextRef{type:EVENT, id:YS-1102}
+前端 Agent 弹窗输入 "@this 分析当前进展" + contextRef{type:EVENT, id:2}
 → POST /api/agent/sessions/{id}/runs（SSE 流式响应，或先建 run 再订阅流）
 → astra-agent:
   校验用户 ACTIVE/非 ADMIN → 解析 contextRef（调用 workbench 校验事件可见）
@@ -365,7 +365,7 @@
   → 返回可见进展/问题/任务/证据摘要（含 refs）
   → 记录 AgentTraceEvent(tool_call/tool_result) → SSE 推送状态
   → 把 ToolResult 作为 observation 回给 LLM → LLM 生成最终答复（流式文本）
-  → 结束 Run：保存 AgentMessage、AgentTraceEvent、审计摘要；SSE 发送 done
+  → 结束 Run：保存 AgentMessage、AgentTraceEvent、审计摘要；SSE 发送 run_finished
 ```
 
 ### 5.5 Agent 写入 Tool（审批挂起/恢复）
@@ -399,7 +399,7 @@
 
 ## 6. 模块接口（Ports）与并行开发约定
 
-### 6.1 建议公开接口（概念级，具体签名步骤 5 定）
+### 6.1 服务职责（跨模块签名见 core.api 和 workbench.api，接入见 parallel-development.md）
 
 | 提供方 | 端口/服务 | 使用方 | 用途 |
 |---|---|---|---|
