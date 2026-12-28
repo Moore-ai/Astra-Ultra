@@ -23,11 +23,20 @@ D:\edge\design\
 │  ├─ domain-model.md        # 步骤2：领域模型、状态机、模块边界、Tool 与审计
 │  ├─ ui-design.md           # 步骤3：Figma-ready UI/UX 设计规范（页面/组件/流程/交接）
 │  ├─ design-tokens.json     # 步骤3：结构化设计 token
-│  └─ database-design.md     # 步骤4：数据库设计（表/索引/约束/样例数据口径）
+│  ├─ database-design.md     # 步骤4：数据库设计（表/索引/约束/样例数据口径）
+│  ├─ technical-design.md    # 步骤6：技术方案（架构/安全/SSE/部署/测试）
+│  ├─ openapi.yaml           # 步骤5：OpenAPI 3.0 接口契约（40 个操作）
+│  └─ api-design.md          # 步骤5：契约说明（错误码/SSE 事件/权限口径/需求追踪）
 ├─ database\                 # 步骤4：MySQL DDL 与样例数据
 │  ├─ 01_schema.sql          # 建库建表（MySQL 8.0.16+，24 张表）
 │  ├─ 02_seed_sample.sql     # 样例数据（聊天/事件/问题/任务/Skill 等）
 │  └─ README.md              # 导入说明
+├─ backend\                  # 后端 Maven 多模块骨架（Spring Boot 3，已可 mvn package）
+│  ├─ astra-common / astra-core / astra-workbench / astra-agent / astra-app
+│  └─ README.md              # 模块职责、依赖规则、启动说明（业务实现待 M1~M4）
+├─ frontend\                 # 前端 Vue 3 + TS + Vite 骨架（已可 npm run build）
+│  ├─ src/                   # api/sse/stores/router/components/features/styles/utils/views
+│  └─ README.md
 └─ prototype\                # 冻结原型（只读参考，vanilla JS，可 file:// 离线打开）
    ├─ fusion.html / 融合版.html
    ├─ fusion-*.js / fusion-*.css
@@ -42,6 +51,8 @@ D:\edge\design\
 2. `docs/domain-model.md`：限界上下文、实体/状态机、模块依赖方向、Tool 与审批、候选表清单。
 3. `docs/ui-design.md` + `docs/design-tokens.json`：P0 页面规格、组件规范、Figma 画板/流程、文案；原型未列的细节以设计文档为准。
 4. `docs/prototype-inventory.md`：需要对照旧原型功能时查阅，确认该功能是“需求 / 设计参考 / 剔除 / 不纳入 / P1”。
+5. `docs/technical-design.md` + `docs/openapi.yaml` + `docs/api-design.md`：技术实现约定、OpenAPI 契约、错误码与 SSE 事件口径。
+6. `docs/database-design.md` + `database/`：表结构、索引/约束与样例数据导入说明。
 
 规则：
 
@@ -94,8 +105,8 @@ D:\edge\design\
 | 2 | 领域模型与模块边界 | 已完成（`docs/domain-model.md` v0.1，待评审） |
 | 3 | 原型评审与 UI/UX 设计（Figma-ready） | 已完成（`docs/ui-design.md`、`docs/design-tokens.json`） |
 | 4 | 数据库设计（按 `domain-model.md` §7 实体与模块归属；含样例数据 SQL） | 已完成（`docs/database-design.md`、`database/01_schema.sql`、`database/02_seed_sample.sql`） |
-| 5 | API 接口契约（OpenAPI，先契约后并行开发） | 待做 |
-| 6 | 技术方案（部署/安全/SSE/实时通道/测试策略） | 待做 |
+| 5 | API 接口契约（OpenAPI，先契约后并行开发） | 已完成（`docs/openapi.yaml` v0.1、`docs/api-design.md` v0.1，待评审） |
+| 6 | 技术方案（部署/安全/SSE/实时通道/测试策略） | 已完成（`docs/technical-design.md` v0.1，待评审） |
 | 7 | 约束文档与验收门禁（开发前定稿） | 待做 |
 
 待评审事项见 `docs/domain-model.md` §8（D-01～D-10）与 `docs/ui-design.md` §9（A-01～A-10）；未确认前按文档中的默认假设执行，确认后先更新文档。

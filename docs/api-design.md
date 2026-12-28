@@ -1,0 +1,213 @@
+# Astra API 接口契约说明（步骤 5）
+
+| 项目 | 内容 |
+|---|---|
+| 版本 | v0.1（步骤 5 交付，待评审） |
+| 日期 | 2026-12-27 |
+| 契约文件 | **`docs/openapi.yaml`**（OpenAPI 3.0.3；34 个路径 / 40 个操作 / 72 个 schema） |
+| 输入 | `docs/requirements.md`、`docs/domain-model.md`、`docs/ui-design.md`、`docs/database-design.md`、`docs/technical-design.md` |
+| 配套验证 | 已用 `yaml` 解析校验：34 paths、72 schemas、318 个 `$ref` 全部可解析（0 失效引用） |
+
+> 本文件是 `openapi.yaml` 的阅读说明与补充约定（错误码、SSE 事件 payload、权限/幂等口径、需求追踪）。字段/路径以 `openapi.yaml` 为准。
+
+---
+
+## 1. 通用约定
+
+### 1.1 鉴权与角色
+
+- 除 `POST /api/auth/login` 外所有接口要求 `Authorization: Bearer <JWT>`；SSE 同样使用 Authorization header（前端通过 `fetch-event-source` 携带，token 不进 URL）。
+- 角色：`FRONTLINE`（一线员工）、`OPS`（运维人员）、`MANAGER`（业务管理人员）、`ADMIN`（系统管理员）。
+- 管理员接口 `/api/admin/**` 仅 `ADMIN` 可访问；管理员不调用业务会话/工作台/Agent 接口（服务端按角色拒绝或按隔离约束处理）。
+- 业务用户的会话/消息/工作台可见性由服务端按会话成员关系与消息可见性实时计算；前端隐藏按钮不代表授权。
+- 账号 `DISABLED` 即使持旧 token 也被拒绝（每次请求重新加载当前用户状态/角色）。
+
+### 1.2 响应包裹与错误
+
+- 同步 JSON 接口统一响应：`{ "code": "OK", "message": "成功", "requestId": "req_...", "data": ... }`；删除/退出等无数据接口 `data: null`。
+- 失败：使用有意义的 HTTP 状态码 + `ApiError` `{ code, message, requestId, details? }`；`message` 为可直接展示的中文提示，不含堆栈/SQL/密钥。
+- 常见错误码（约定，步骤 6 实现时固化到 `ErrorCode` 枚举）：
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 400 | `BAD_REQUEST` / `VALIDATION_ERROR` | 参数缺失/格式/长度错误 |
+| 401 | `UNAUTHORIZED` / `TOKEN_EXPIRED` | 未登录/令牌无效/过期 |
+| 403 | `FORBIDDEN` | 角色不足、非会话成员、证据/事件不可见、管理员越界等 |
+| 404 | `NOT_FOUND` | 资源不存在或对当前用户不可见（避免泄露存在性） |
+| 409 | `CONFLICT` / `APPROVAL_ALREADY_DECIDED` / `AGENT_RUN_ACTIVE` | 业务冲突；审批已处理/过期；同会话已有活跃 Run |
+| 429 | `RATE_LIMITED` / `AGENT_BUSY` | 登录限流、Agent 线程池/并发超限 |
+| 500 | `INTERNAL_ERROR` / `LLM_UPSTREAM_ERROR` | 服务内部错误；模型上游异常（Agent 场景可读提示） |
+
+### 1.3 分页、搜索、时间
+
+- 列表接口 `page` 从 1 开始、`pageSize` 默认 20、最大 100；响应 `{ items, page, pageSize, total }`。
+- 消息列表为游标分页：`beforeId`/`afterId` + `limit`（默认 60，最大 100），`items` 按时间升序，`hasMore` 表示是否还有更早消息，`nextBeforeId` 可作为下一页游标。
+- `q` 关键词搜索：通讯录（姓名/部门/岗位/角色/账号）、会话（名称/编号/最近消息摘要）、工作台（事件编号/标题/进展/问题/任务/证据摘要）、审计（动作/摘要/请求号/目标）。
+- 时间统一 `yyyy-MM-dd HH:mm:ss`（接口示例按 ISO 风格 `date-time` 展示；实现按 `Asia/Shanghai` 统一序列化，OpenAPI 阶段确认具体格式字段，建议与原型一致不带时区）。
+- ID 为数据库自增 `BIGINT`；业务编号（`account/code`）在响应中返回用于展示与引用。
+
+### 1.4 幂等与并发
+
+- 发送消息：`POST /api/conversations/{conversationId}/messages` 与 `POST /api/workbench/replies` 受 BR-13 幂等保护（发送人+会话+引用+正文+时间窗）；可带 `X-Idempotency-Key`。重复请求返回同一 `message.id`，不重复落库/不重复推进问题状态。
+- 审批：`confirm`/`reject` 仅 Run 所属用户可调用；重复调用幂等返回已处理结果；已过期/已取消返回 `409` 或幂等结果（不重复执行写入）。
+- Agent Run：同一会话同时最多一个 `RUNNING/WAITING_APPROVAL`，违反返回 `409 AGENT_RUN_ACTIVE`。
+- 问题答复：`POST .../messages` 或 `/api/workbench/replies` 带 `questionId` 时，服务端事务内发送消息 + 写 `wb_question_reply` + 问题状态置 `REPLIED`；普通消息不得传 `questionId` 来改变问题状态。
+
+---
+
+## 2. 接口清单与需求追踪
+
+> 详细请求/响应字段见 `docs/openapi.yaml`；此处按模块列出操作与主要 FR 映射。
+
+### 2.1 Auth（3）
+
+| 方法与路径 | 说明 | 需求 |
+|---|---|---|
+| `POST /api/auth/login` | 账号密码登录，返回 JWT、过期时间、当前用户资料 | FR-AUTH-01/02/04 |
+| `GET /api/auth/me` | 当前登录用户信息 | FR-AUTH-04、AUTH-02 |
+| `POST /api/auth/logout` | 退出（前端清 token；服务端记审计） | FR-AUTH-02 |
+
+### 2.2 Directory（5）
+
+| 方法与路径 | 说明 | 需求 |
+|---|---|---|
+| `GET /api/directory/departments` | 部门及人数 | FR-DIR-01 |
+| `GET /api/directory/users` | 人员列表/搜索（q、departmentId、分页） | FR-DIR-01/03 |
+| `GET /api/directory/users/{userId}` | 资料卡（含共同可见群聊） | FR-DIR-04 |
+| `GET /api/directory/groups` | 当前可读群聊（搜索/分页） | FR-DIR-02 |
+| `POST /api/conversations/direct` | 获取或创建与指定用户单聊（通讯录/资料卡「发消息」） | FR-DIR-05、FR-MSG |
+
+### 2.3 Chat（6，含 SSE）
+
+| 方法与路径 | 说明 | 需求 |
+|---|---|---|
+| `GET /api/conversations` | 我的会话列表（filter=all/group/dm/at、q、分页） | FR-MSG-01/02/09 |
+| `GET /api/conversations/{conversationId}` | 会话信息（成员、可见消息数、可选相关事项） | FR-MSG-06 |
+| `GET /api/conversations/{conversationId}/messages` | 会话消息游标分页 | FR-MSG-03 |
+| `POST /api/conversations/{conversationId}/messages` | 发送消息（正文、引用、@、可选 questionId；幂等） | FR-MSG-04/05/10/11 |
+| `GET /api/messages/{messageId}` | 可见消息及前后上下文（来源消息查看/定位） | FR-MSG-07、FR-WB-08 |
+| `GET /api/chat/stream` | 聊天 SSE 通知（`message.created` 等） | 实时通道（技术方案 §5） |
+
+### 2.4 Workbench（5）
+
+| 方法与路径 | 说明 | 需求 |
+|---|---|---|
+| `GET /api/workbench/events` | 工作台列表（filter=mine/other/all、q、分页） | FR-WB-01/02/03/04 |
+| `GET /api/workbench/items/{itemType}/{itemId}` | 事件/独立问题详情（进展、问题、任务、证据、个人待办） | FR-WB-05 |
+| `POST /api/workbench/replies` | 工作台回复（已有可写会话、证据引用、可选关联问题） | FR-WB-06、FR-MSG-10 |
+| `PUT /api/workbench/tasks/{taskId}/personal-todo` | 加入/编辑个人待办 | FR-WB-07 |
+| `DELETE /api/workbench/tasks/{taskId}/personal-todo` | 取消个人待办 | FR-WB-07 |
+
+### 2.5 Agent（10）
+
+| 方法与路径 | 说明 | 需求 |
+|---|---|---|
+| `GET /api/agent/sessions` | 我的历史会话（分页） | FR-AGENT-01/08 |
+| `POST /api/agent/sessions` | 新建会话 | FR-AGENT-01 |
+| `GET /api/agent/sessions/{sessionId}` | 会话详情与消息历史 | FR-AGENT-01/08 |
+| `DELETE /api/agent/sessions/{sessionId}` | 删除自己的会话历史 | FR-AGENT-01 |
+| `POST /api/agent/sessions/{sessionId}/runs` | 创建运行（content、contextRefs、可选 skillId） | FR-AGENT-01/04 |
+| `GET /api/agent/runs/{runId}/stream` | SSE 流式输出 + 执行过程（`afterSeq` 回放重连） | FR-AGENT-02/03 |
+| `GET /api/agent/runs/{runId}` | 运行状态与轨迹事件（兜底/回看） | FR-AGENT-03/08/09 |
+| `POST /api/agent/runs/{runId}/cancel` | 取消运行（含审批等待） | FR-AGENT-04/09 |
+| `POST /api/agent/approvals/{approvalId}/confirm` | 用户确认执行写入 Tool | FR-AGENT-06 |
+| `POST /api/agent/approvals/{approvalId}/reject` | 用户取消写入 Tool | FR-AGENT-06 |
+
+> Tool 清单由后端注册表约束（`analyze_event`、`summarize_conversation`、`draft_reply` 只读；`create_question`、`create_task` 写入需审批）；不对前端暴露任意 Tool 调用接口。Agent 上下文 `@this` 通过 `contextRefs: [{type, id}]` 传递，服务端重新校验可见性。
+
+### 2.6 Admin（11）
+
+| 方法与路径 | 说明 | 需求 |
+|---|---|---|
+| `GET /api/admin/users` | 账号列表/统计/搜索（q、role、status、分页） | FR-ADMIN-01 |
+| `PATCH /api/admin/users/{userId}/status` | 启用/停用账号（内置管理员不可停用） | FR-ADMIN-01、FR-AUTH-03/05 |
+| `PATCH /api/admin/users/{userId}/role` | 修改角色（不能移除最后一个 ADMIN） | FR-ADMIN-01 |
+| `GET /api/admin/skills` | Skill 列表 | FR-ADMIN-02 |
+| `POST /api/admin/skills` | 新建 Skill（名称/说明/提示词模板/工具白名单/启停） | FR-ADMIN-02 |
+| `PUT /api/admin/skills/{skillId}` | 编辑 Skill | FR-ADMIN-02 |
+| `PATCH /api/admin/skills/{skillId}/enabled` | 启停 Skill | FR-ADMIN-02 |
+| `GET /api/admin/model-config` | 获取模型配置（Key 脱敏） | FR-ADMIN-03、BR-10 |
+| `PUT /api/admin/model-config` | 更新模型配置（apiKey 可省略不修改） | FR-ADMIN-03 |
+| `POST /api/admin/model-config/test` | 连通性测试（可传临时参数，不返回 Key） | FR-ADMIN-03 |
+| `GET /api/admin/audit-logs` | 审计日志（时间/操作人/类型/关键词/分页，只读） | FR-ADMIN-04 |
+
+---
+
+## 3. SSE 事件契约
+
+### 3.1 聊天 SSE（`GET /api/chat/stream`）
+
+响应 `text/event-stream`；帧格式：
+
+```
+id: <eventSeq 可选>
+event: message.created
+data: {"conversationId":4,"messageId":10086,"senderId":8,"sentAt":"2026-11-03 11:19:00"}
+```
+
+| event | payload | 说明 |
+|---|---|---|
+| `message.created` | `{ conversationId, messageId, senderId, sentAt }` | 新消息通知（仅同一会话在线成员收到；客户端按需用 REST 拉增量） |
+| `conversation.updated` | `{ conversationId, lastMessageAt }` | 可选；会话列表排序/摘要刷新 |
+| 心跳 | 注释帧 `: ping` | 每 15s；客户端保持连接 |
+| 错误/关闭 | 服务端关闭连接 | 客户端指数退避重连 + 轮询兜底 |
+
+### 3.2 Agent Run SSE（`GET /api/agent/runs/{runId}/stream?afterSeq=N`）
+
+帧格式：`id: <seq>`、`event: <trace_type>`、`data: <AgentTraceEvent JSON>`；`AgentTraceEvent = { seq, type, payload, createdAt }`；`afterSeq` 重放 `seq > N` 的持久化轨迹再接入实时流。
+
+| type | payload（约定） | 说明 |
+|---|---|---|
+| `run_started` | `{ runId, sessionId }` | 运行开始 |
+| `status` | `{ status, message? }` | 状态摘要（如准备中、调用模型、执行工具），不展示私有推理 |
+| `text_delta` | `{ delta }` | 助手回答文本增量 |
+| `text` | `{ text, messageId? }` | 可选完整分段/最终文本（如前端需要） |
+| `tool_call` | `{ toolCallId, toolName, readOnly, argumentsSummary }` | Tool 调用开始（参数仅摘要） |
+| `tool_result` | `{ toolCallId, toolName, status, resultSummary, refs? }` | Tool 结果摘要（`refs` 可含消息/问题/任务编号） |
+| `approval_required` | `{ approvalId, toolCallId, toolName, summary, expiresAt }` | 写入 Tool 等待用户确认；前端展示确认卡片 |
+| `approval_decided` | `{ approvalId, decision, toolStatus }` | 用户确认/拒绝/超时后的状态 |
+| `error` | `{ code, message, retryable }` | 可读错误；客户端可重试/提示 |
+| `run_finished` | `{ status, messageId?, errorCode? }` | 终止事件；随后服务端关闭流 |
+
+- **写入 Tool 审批流程**：`tool_call`（readOnly=false）→ `approval_required` → 前端调 `POST /api/agent/approvals/{approvalId}/confirm|reject` → 服务端恢复运行 → `approval_decided` → `tool_result` → 后续文本/完成。确认/取消的 REST 响应 `ApprovalResult` 同时返回，SSE 负责同步弹窗/流程。
+- `contextRefs`：`POST /api/agent/sessions/{sessionId}/runs` 请求体携带 `[{type, id}]`；前端将 `@this` chip 转为对应 `EVENT/QUESTION/CONVERSATION/MESSAGE` id，服务端按当前用户权限解析；伪造/不可见返回 `403` 或在该 Run 内 `error`（不调用模型）。
+- 断开重连：前端重连时带 `afterSeq`（最后已处理事件的 `seq`）；已结束运行重放后关闭；等待审批期间保持心跳，超时由 Run/审批 TTL 控制。
+
+---
+
+## 4. 权限与可见性规则（接口层）
+
+| 场景 | 规则 |
+|---|---|
+| 会话/消息读取 | 仅 `ACTIVE` 且为会话成员的当前用户；非成员统一 403/404（不返回是否存在） |
+| 消息发送 | 成员 + 账号 `ACTIVE`；引用消息同会话；被 @ 用户为活跃成员；正文 1~2000 字 |
+| 工作台列表/详情 | 仅业务用户（非 ADMIN）；事件/证据/问题/任务按当前用户可读消息裁剪；未可见返回 404；`mine/other/all` 按 related 字段与可见集合过滤 |
+| 工作台回复 | 目标会话必须为当前用户可写的已有会话（不自动建群）；`citedMessageIds` 必须属于目标会话且可读；`questionId` 必须可见且属于该事件/当前用户可见；发送成功问题置 `REPLIED` |
+| 个人待办 | 仅任务负责人本人且任务未完成；仅本人可见/可改；不改变任务状态 |
+| Agent 业务接口 | 仅业务角色（非 ADMIN）；会话/运行/审批仅本人可访问；Tool 实际执行受服务端权限约束；写入 Tool 必须审批 |
+| 管理接口 | 仅 ADMIN；管理员不能读业务消息正文/代发；用户/技能/模型/审计操作均写审计 |
+| 读接口外的写接口 | 无直接创建事件/问题/任务的普通接口（P0 仅 Agent 写入 Tool 创建问题/任务；事件数据由样例/后续导入） |
+
+---
+
+## 5. 与数据库/领域模型对应关系（摘要）
+
+- `UserProfile/UserSummary` ↔ `iam_user + iam_department`；`Role/AccountStatus` 同枚举。
+- `ConversationSummary/Detail`、`Message`、`MessageContext` ↔ `chat_conversation/chat_conversation_member/chat_message/chat_message_mention`；`hasMention` 由近 30 条可见消息 mention 计算（A-08）。
+- `WorkbenchEventSummary/WorkbenchDetail` 不作为表存储，由 `wb_*` + 可读消息聚合计算；`EventEvidence/Question/QuestionReply/Task/PersonalTodo` 字段对应 `wb_event_evidence/wb_question_thread/wb_question_reply/wb_task/wb_personal_todo`。
+- `AgentSession/Message/RunDetail/TraceEvent` ↔ `agent_session/agent_message/agent_run/agent_trace_event/agent_tool_call/agent_tool_approval`；`AgentTraceEvent.seq` 对应 `agent_trace_event.seq`。
+- `Skill/ModelConfigView` ↔ `agent_skill/agent_model_config`；`Skill.allowedTools` 限制在 5 个 P0 Tool；`ModelConfigView` 永不包含 `apiKey` 明文。
+- `AuditLogItem` ↔ `audit_log`（`detail` 为脱敏 JSON）。
+
+---
+
+## 6. 契约验证与后续
+
+- 已通过 YAML 解析校验：`docs/openapi.yaml` 可解析；34 paths / 40 operations / 72 schemas；318 个 `$ref` 全部指向存在的 component（0 失效引用）。`operationId` 尚未统一生成（可选，实现阶段可由 Springdoc 或脚本补充；不影响契约字段评审）。
+- 实现阶段建议：Springdoc 生成运行时 OpenAPI 并在 CI 与 `docs/openapi.yaml` 做契约 diff；前端可基于本契约手写或生成 TS 类型；TypeScript 类型需与后端联调校验。
+- 待评审/后续补充点（API-01～API-05）：
+  1. **API-01**：时间格式最终统一为 `yyyy-MM-dd HH:mm:ss`（无时区）还是 ISO-8601 带时区；建议按原型展示采用前者并在 OpenAPI 修改 `format` 说明。
+  2. **API-02**：`PATCH /api/agent/sessions/{sessionId}`（重命名会话）P0 UI 未要求，暂不提供；如需后续新增。
+  3. **API-03**：工作台列表/详情对独立问题使用 `itemType=QUESTION`（无 `eventId`），前端路由按 `itemType/itemId` 拼接；如产品希望统一成 `/workbench/events/{id}` 可在前端适配。
+  4. **API-04**：Agent `POST .../runs` 是否允许传 `skillId`（UI 默认不显示 Skill 选择器，当前为可选字段由入口/服务端默认）；若完全禁止前端指定可在实现时去掉该字段。
+  5. **API-05**：登录失败错误提示/锁定阈值（技术方案建议 Redis 5 次/分钟）需在安全实现阶段固定；OpenAPI 已预留 429。
