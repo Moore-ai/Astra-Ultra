@@ -136,6 +136,58 @@ describe('SkillsView', () => {
     expect(view.text()).toContain('已创建 Skill')
   })
 
+  it('traps editor focus and restores the create trigger after Escape', async () => {
+    const view = mountView()
+    await flushPromises()
+    document.body.appendChild(view.element)
+
+    const create = view.get('[data-action="create-skill"]')
+    ;(create.element as HTMLElement).focus()
+    await create.trigger('click')
+    await flushPromises()
+
+    const editor = view.get('[data-modal="skill-editor"]')
+    expect(document.activeElement).toBe(view.get('#skill-name').element)
+
+    const first = editor.get('.close-button')
+    const last = editor.get('[data-action="save-skill"]')
+    ;(first.element as HTMLElement).focus()
+    await first.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last.element)
+    await last.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(first.element)
+    await first.trigger('keydown', { key: 'Escape' })
+
+    expect(view.find('[data-modal="skill-editor"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(create.element)
+  })
+
+  it('traps disable confirmation focus and restores the toggle trigger', async () => {
+    const view = mountView()
+    await flushPromises()
+    document.body.appendChild(view.element)
+
+    const toggle = view.get('[data-action="toggle-skill"][data-skill-id="7"]')
+    ;(toggle.element as HTMLElement).focus()
+    await toggle.trigger('click')
+    await flushPromises()
+
+    const dialog = view.get('[data-modal="skill-confirm"]')
+    const cancel = dialog.get('button.secondary')
+    const confirm = dialog.get('[data-action="confirm-disable"]')
+    const first = dialog.get('.close-button')
+    expect(document.activeElement).toBe(cancel.element)
+    ;(first.element as HTMLElement).focus()
+    await first.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(confirm.element)
+    await confirm.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(first.element)
+    await first.trigger('keydown', { key: 'Escape' })
+
+    expect(view.find('[data-modal="skill-confirm"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(toggle.element)
+  })
+
   it('uses the returned skill for edit and confirms disable before toggling', async () => {
     const view = mountView()
     await flushPromises()
@@ -159,14 +211,27 @@ describe('SkillsView', () => {
   })
 
   it('keeps the confirmation open and exposes a server failure', async () => {
-    apiMocks.toggleSkill.mockRejectedValueOnce(new Error('offline'))
     const view = mountView()
     await flushPromises()
     await view.get('[data-action="toggle-skill"][data-skill-id="7"]').trigger('click')
-    await view.get('[data-action="confirm-disable"]').trigger('click')
+    const confirm = view.get('[data-action="confirm-disable"]')
+    let rejectToggle: (reason?: unknown) => void = () => undefined
+    apiMocks.toggleSkill.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectToggle = reject
+      }),
+    )
+    await confirm.trigger('click')
+    await confirm.trigger('click')
+    expect(apiMocks.toggleSkill).toHaveBeenCalledTimes(1)
+    rejectToggle(new Error('offline'))
     await flushPromises()
     expect(view.get('[data-testid="confirm-server-error"]').text()).toContain('状态更新失败')
     expect(view.find('[data-modal="skill-confirm"]').exists()).toBe(true)
+
+    await view.get('[data-action="confirm-disable"]').trigger('click')
+    await flushPromises()
+    expect(view.find('[data-modal="skill-confirm"]').exists()).toBe(false)
   })
 
   it('renders a retryable list failure', async () => {

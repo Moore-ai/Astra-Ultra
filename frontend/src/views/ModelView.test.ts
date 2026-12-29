@@ -111,6 +111,14 @@ describe('ModelView', () => {
     expect(view.find('[data-action="restore-model-config"]').exists()).toBe(true)
   })
 
+  it('never renders a plaintext key if a response violates the redaction contract', async () => {
+    const { view } = await mountView({ ...configured, apiKeyMasked: 'sk-live-unit-secret' })
+
+    const masked = view.get('[data-testid="api-key-masked"]').text()
+    expect(masked).not.toContain('sk-live-unit-secret')
+    expect(masked).toContain('已配置（已脱敏）')
+  })
+
   it('validates every required field before opening save confirmation', async () => {
     const { view } = await mountView(unconfigured)
 
@@ -165,6 +173,62 @@ describe('ModelView', () => {
     })
     expect(view.get('[data-testid="model-toast"]').text()).toBe('模型配置已保存')
     expect(view.get('[data-testid="api-key-masked"]').text()).toContain('sk-****unit')
+  })
+
+  it('traps confirmation focus, closes on Escape, and restores the save trigger focus', async () => {
+    const { view } = await mountView()
+    document.body.appendChild(view.element)
+
+    const saveTrigger = view.get('[data-action="save-model-config"]')
+    ;(saveTrigger.element as HTMLElement).focus()
+    await view.get('[data-testid="model-config-form"]').trigger('submit')
+    await flushPromises()
+
+    const dialog = view.get('[data-testid="save-confirm-dialog"]')
+    const cancel = dialog.get('[data-action="cancel-save-confirm"]')
+    const confirm = dialog.get('[data-action="confirm-save-model-config"]')
+    expect(document.activeElement).toBe(cancel.element)
+
+    await cancel.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(confirm.element)
+    await confirm.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(cancel.element)
+    await cancel.trigger('keydown', { key: 'Escape' })
+
+    expect(view.find('[data-testid="save-confirm-dialog"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(saveTrigger.element)
+  })
+
+  it('prevents duplicate saves and keeps a failed confirmation recoverable', async () => {
+    const { view } = await mountView()
+    document.body.appendChild(view.element)
+    let rejectSave: (reason?: unknown) => void = () => undefined
+    api.updateModelConfig.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectSave = reject
+      }),
+    )
+
+    await view.get('[data-testid="model-config-form"]').trigger('submit')
+    const dialog = view.get('[data-testid="save-confirm-dialog"]')
+    const confirm = dialog.get('[data-action="confirm-save-model-config"]')
+    await confirm.trigger('click')
+    await confirm.trigger('click')
+
+    expect(api.updateModelConfig).toHaveBeenCalledTimes(1)
+    expect(confirm.attributes('disabled')).toBeDefined()
+    rejectSave(new Error('offline'))
+    await flushPromises()
+
+    expect(view.find('[data-testid="save-confirm-dialog"]').exists()).toBe(true)
+    expect(view.get('[data-testid="model-save-error-dialog"]').text()).toContain('保存失败')
+    expect(view.get('[data-action="confirm-save-model-config"]').attributes('disabled')).toBeUndefined()
+
+    await view.get('[data-action="confirm-save-model-config"]').trigger('click')
+    await flushPromises()
+    expect(api.updateModelConfig).toHaveBeenCalledTimes(2)
+    expect(view.find('[data-testid="save-confirm-dialog"]').exists()).toBe(false)
+    expect(view.get('[data-testid="model-toast"]').text()).toBe('模型配置已保存')
   })
 
   it('does not lose dirty values on a rejected route change', async () => {

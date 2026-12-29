@@ -24,7 +24,7 @@ for (const width of [1440, 1024]) {
     let config: S['ModelConfigView'] = {
       baseUrl: 'https://model.example.test/v1',
       model: 'synthetic-chat',
-      apiKeyMasked: '****1234',
+      apiKeyMasked: 'synthetic-plaintext-key',
       hasApiKey: true,
       temperature: 0.3,
       maxTokens: 2048,
@@ -86,6 +86,7 @@ for (const width of [1440, 1024]) {
     await expect(page.getByRole('navigation', { name: '管理功能' }).getByRole('link')).toHaveCount(4)
     await expect(page.getByRole('button', { name: 'AI 助手' })).toHaveCount(0)
     await action('create-skill').click()
+    await expect(page.locator('#skill-name')).toBeFocused()
     await page.locator('#skill-name').fill('园区复测')
     await page.locator('#skill-description').fill('汇总当前事件')
     await page.locator('#skill-promptTemplate').fill('依据可见事件记录归纳复测进展，并列出仍需核对的信息。')
@@ -96,11 +97,21 @@ for (const width of [1440, 1024]) {
     await page.locator('#skill-name').fill('园区进展')
     await action('save-skill').click()
     await page.getByRole('button', { name: '停用 园区进展' }).click()
+    const skillCancel = page.getByRole('button', { name: '取消', exact: true })
+    const skillConfirm = action('confirm-disable')
+    await expect(skillCancel).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(skillConfirm).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: '停用 园区进展' })).toBeVisible()
+    await page.getByRole('button', { name: '停用 园区进展' }).click()
     await action('confirm-disable').click()
     await expect(page.getByRole('button', { name: '启用 园区进展' })).toBeVisible()
     await snap('skills')
     await page.getByRole('link', { name: '模型配置' }).click()
     await expect(page.getByTestId('api-key-masked')).toBeVisible()
+    await expect(page.getByTestId('api-key-masked')).not.toContainText('synthetic-plaintext-key')
+    await expect(page.getByTestId('api-key-masked')).toContainText('已配置（已脱敏）')
     await action('change-api-key').click()
     await expect(page.locator('#model-api-key')).toHaveAttribute('type', 'password')
     await action('cancel-api-key').click()
@@ -109,7 +120,14 @@ for (const width of [1440, 1024]) {
     await expect(page.getByText(/143\s*ms/).first()).toBeVisible()
     await snap('model')
     await action('save-model-config').click()
-    await action('cancel-save-confirm').click()
+    await expect(action('cancel-save-confirm')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(action('confirm-save-model-config')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(action('cancel-save-confirm')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('save-confirm-dialog')).toHaveCount(0)
+    await expect(action('save-model-config')).toBeFocused()
     expect(writes).toHaveLength(4)
     await action('save-model-config').click()
     await action('confirm-save-model-config').click()

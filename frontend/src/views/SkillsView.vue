@@ -143,7 +143,7 @@ function dialogFocusables(shell: HTMLElement): HTMLElement[] {
     shell.querySelectorAll<HTMLElement>(
       'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
     ),
-  ).filter((element) => !element.hasAttribute('hidden') && element.getClientRects().length > 0)
+  ).filter((element) => !element.hasAttribute('hidden') && element.getAttribute('aria-hidden') !== 'true')
 }
 
 function focusDialog(kind: DialogKind) {
@@ -571,7 +571,7 @@ onBeforeUnmount(() => {
         </div>
 
         <footer class="dialog-footer">
-          <button type="button" class="secondary" :disabled="submitting" @click="closeEditor">取消</button>
+          <button type="button" class="secondary" data-dialog-autofocus :disabled="submitting" @click="closeEditor">取消</button>
           <button type="submit" class="primary" data-action="save-skill" :disabled="submitting">
             <span v-if="submitting" class="spinner" aria-hidden="true" />
             {{ submitting ? '保存中…' : '保存' }}
@@ -598,7 +598,7 @@ onBeforeUnmount(() => {
       <p class="confirm-copy">停用后，AI 助手将不再调用此 Skill，直到重新启用。</p>
       <p v-if="confirmError" class="server-error" role="alert" data-testid="confirm-server-error">{{ confirmError }}</p>
       <footer class="dialog-footer">
-        <button type="button" class="secondary" :disabled="confirmBusy" @click="closeConfirm">取消</button>
+        <button type="button" class="secondary" data-dialog-autofocus :disabled="confirmBusy" @click="closeConfirm">取消</button>
         <button type="button" class="danger-button-solid" data-action="confirm-disable" :disabled="confirmBusy" @click="confirmDisable">
           <span v-if="confirmBusy" class="spinner" aria-hidden="true" />
           {{ confirmBusy ? '停用中…' : '确认停用' }}

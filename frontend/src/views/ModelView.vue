@@ -93,6 +93,8 @@ const apiKeyField = ref<HTMLInputElement | null>(null)
 const temperatureField = ref<HTMLInputElement | null>(null)
 const maxTokensField = ref<HTMLInputElement | null>(null)
 const timeoutField = ref<HTMLInputElement | null>(null)
+const saveConfirmDialog = ref<HTMLElement | null>(null)
+const saveConfirmPreviousFocus = ref<HTMLElement>()
 let loadSequence = 0
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -282,7 +284,13 @@ function snapshotFromConfig(config: ModelConfigView): SavedSnapshot {
     maxTokens: config.maxTokens,
     timeoutSeconds: config.timeoutSeconds,
     hasApiKey: config.hasApiKey,
-    apiKeyMasked: config.apiKeyMasked,
+    // Keep only a server-provided mask in component state. A malformed
+    // response must never make a plaintext key available to the template or
+    // browser devtools through the saved snapshot.
+    apiKeyMasked:
+      config.hasApiKey && /^[A-Za-z0-9_-]{0,16}\*{4}[A-Za-z0-9_-]{0,8}$/.test(config.apiKeyMasked)
+        ? config.apiKeyMasked
+        : '',
     updatedAt: config.updatedAt,
     updatedByName: config.updatedByName,
   }
@@ -336,14 +344,68 @@ function showToast(message: string) {
   }, 2800)
 }
 
+function dialogFocusables(shell: HTMLElement): HTMLElement[] {
+  return Array.from(
+    shell.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((element) => !element.hasAttribute('hidden') && element.getAttribute('aria-hidden') !== 'true')
+}
+
+function focusSaveConfirm() {
+  nextTick(() => {
+    const shell = saveConfirmDialog.value
+    if (!shell) return
+    const target = shell.querySelector<HTMLElement>('[data-dialog-autofocus]') ?? dialogFocusables(shell)[0]
+    target?.focus()
+  })
+}
+
+function trapSaveConfirmFocus(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeSaveConfirm()
+    return
+  }
+  if (event.key !== 'Tab') return
+
+  const shell = saveConfirmDialog.value
+  if (!shell) return
+  const focusables = dialogFocusables(shell)
+  if (!focusables.length) {
+    event.preventDefault()
+    shell.focus()
+    return
+  }
+  const first = focusables[0]
+  const last = focusables[focusables.length - 1]
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+function restoreSaveConfirmFocus() {
+  const target = saveConfirmPreviousFocus.value
+  saveConfirmPreviousFocus.value = undefined
+  nextTick(() => target?.focus())
+}
+
 function requestSave() {
   if (isBusy.value || showSaveConfirm.value) return
   if (!validate()) return
+  saveConfirmPreviousFocus.value = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  saveError.value = ''
   showSaveConfirm.value = true
+  focusSaveConfirm()
 }
 
 function closeSaveConfirm() {
   if (!saving.value) showSaveConfirm.value = false
+  if (!saving.value) restoreSaveConfirmFocus()
 }
 
 async function save() {
@@ -351,9 +413,9 @@ async function save() {
   const values = validate()
   if (!values) {
     showSaveConfirm.value = false
+    restoreSaveConfirmFocus()
     return
   }
-  showSaveConfirm.value = false
   saving.value = true
   saveError.value = ''
   try {
@@ -362,6 +424,8 @@ async function save() {
     loaded.value = true
     clearErrors()
     clearConnectionResult()
+    showSaveConfirm.value = false
+    restoreSaveConfirmFocus()
     showToast('模型配置已保存')
   } catch (error) {
     saveError.value = `保存失败：${safeApiError(error, '请稍后重试。')}`
@@ -442,6 +506,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   loadSequence += 1
   window.removeEventListener('beforeunload', handleBeforeUnload)
+  // Never retain a newly entered key after this view leaves the document.
+  form.apiKeyInput = ''
+  showApiKey.value = false
   if (toastTimer) clearTimeout(toastTimer)
 })
 </script>
@@ -655,7 +722,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <div v-if="saveError" class="save-error" role="alert" data-testid="model-save-error">
+      <div v-if="saveError && !showSaveConfirm" class="save-error" role="alert" data-testid="model-save-error">
         <AppIcon name="alert" />{{ saveError }}
       </div>
       <footer class="model-actions">
@@ -675,13 +742,26 @@ onBeforeUnmount(() => {
     <div v-if="toast" class="model-toast" role="status" aria-live="polite" data-testid="model-toast">{{ toast }}</div>
 
     <div v-if="showSaveConfirm" class="dialog-backdrop" role="presentation" @click.self="closeSaveConfirm">
-      <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="save-confirm-title" data-testid="save-confirm-dialog">
+      <section
+        ref="saveConfirmDialog"
+        class="confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="save-confirm-title"
+        aria-describedby="save-confirm-copy"
+        tabindex="-1"
+        data-testid="save-confirm-dialog"
+        @keydown="trapSaveConfirmFocus"
+      >
         <h2 id="save-confirm-title">确认保存模型配置？</h2>
-        <p>保存后配置将立即在服务端生效并记录审计日志。已保存的 API Key 将保持不变，除非你输入新的 API Key。</p>
+        <p id="save-confirm-copy">保存后配置将立即在服务端生效并记录审计日志。已保存的 API Key 将保持不变，除非你输入新的 API Key。</p>
+        <p v-if="saveError" class="save-error" role="alert" data-testid="model-save-error-dialog">
+          <AppIcon name="alert" />{{ saveError }}
+        </p>
         <div class="dialog-actions">
-          <button class="secondary" type="button" data-action="cancel-save-confirm" :disabled="saving" @click="closeSaveConfirm">继续编辑</button>
+          <button class="secondary" type="button" data-dialog-autofocus data-action="cancel-save-confirm" :disabled="saving" @click="closeSaveConfirm">继续编辑</button>
           <button class="primary" type="button" data-action="confirm-save-model-config" :disabled="saving" @click="save">
-            <span v-if="saving" class="spinner" />{{ saving ? '保存中…' : '确认保存' }}
+            <span v-if="saving" class="spinner" aria-hidden="true" />{{ saving ? '保存中…' : '确认保存' }}
           </button>
         </div>
       </section>
