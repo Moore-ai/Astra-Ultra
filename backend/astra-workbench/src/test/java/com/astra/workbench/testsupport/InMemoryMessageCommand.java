@@ -150,4 +150,25 @@ public final class InMemoryMessageCommand implements MessageCommand {
         byClientKey.forEach((key, attempt) -> bindings.put(key, attempt.message().id()));
         return Collections.unmodifiableMap(bindings);
     }
+
+    public State snapshot() {
+        return new State(new HashMap<>(byClientKey), new HashMap<>(byFingerprint));
+    }
+
+    public void restore(State state) {
+        byClientKey.clear();
+        byClientKey.putAll(state.byClientKey);
+        byFingerprint.clear();
+        byFingerprint.putAll(state.byFingerprint);
+    }
+
+    public static final class State {
+        final Map<String, Attempt> byClientKey;
+        final Map<String, Attempt> byFingerprint;
+
+        State(Map<String, Attempt> byClientKey, Map<String, Attempt> byFingerprint) {
+            this.byClientKey = byClientKey;
+            this.byFingerprint = byFingerprint;
+        }
+    }
 }

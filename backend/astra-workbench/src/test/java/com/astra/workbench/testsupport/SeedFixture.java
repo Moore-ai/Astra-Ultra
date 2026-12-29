@@ -174,7 +174,7 @@ public final class SeedFixture {
             "监控日报汇总和明细差了十几条，是不是刷新时点不同？", 11, 8L, "REPLIED", List.of(803L)));
         // Constructed: visible to its creator/assignee U008, while parent event 901 is not visible to U008.
         questions.put(901L, new Question(901, "Q-901", 901L, "构造样例：父事件不可见的问题单",
-            "构造样例：来源为空，仅创建人或被指派者可见。", 8, 8L, "OPEN", List.of()));
+            "构造样例：来源为空，仅创建人或被指派者可见。", 11, 8L, "OPEN", List.of()));
     }
 
     private void loadTasks() {
@@ -285,4 +285,17 @@ public final class SeedFixture {
     public long newTaskId() {
         return nextTaskId++;
     }
+
+    public FixtureState snapshot() {
+        return new FixtureState(new LinkedHashMap<>(messages), new LinkedHashMap<>(replies));
+    }
+
+    public void restore(FixtureState state) {
+        messages.clear();
+        messages.putAll(state.messages);
+        replies.clear();
+        replies.putAll(state.replies);
+    }
+
+    public record FixtureState(Map<Long, MessageQuery.Message> messages, Map<Long, Reply> replies) {}
 }
