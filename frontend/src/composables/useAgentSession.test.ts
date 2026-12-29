@@ -149,7 +149,11 @@ it('reconciles an approval transport failure before exposing the card again', as
   await model.send()
   push(approval)
   api.decide.mockRejectedValueOnce(new Error('transport'))
-  api.run.mockResolvedValueOnce({ run: { ...run, status: 'SUCCEEDED' }, traceEvents: [approval], toolCalls: [] })
+  api.run.mockResolvedValueOnce({
+    run: { ...run, status: 'SUCCEEDED' },
+    traceEvents: [approval],
+    toolCalls: [],
+  })
 
   await model.decide(18, true)
 
@@ -236,9 +240,44 @@ it('drops inaccessible content on a terminal stream refusal and never auto-retri
   await model.send()
   await flushPromises()
   expect(model.messages.value).toHaveLength(0)
+  expect(model.sessions.value).toHaveLength(0)
   expect(model.warning.value).toContain('无权')
   expect(model.disconnected.value).toBe(false)
   expect(stream).toHaveBeenCalledTimes(1)
+})
+it.each([403, 404])('forgets the thread when older history becomes inaccessible (%s)', async (status) => {
+  const detail = {
+    session,
+    messages: [{ id: 4, sessionId: 2, role: 'USER', content: '追问', createdAt: at }],
+    runs: [],
+    nextBeforeMessageId: 4,
+  } satisfies S['AgentSessionDetail']
+  api.session.mockResolvedValue(detail)
+  model.sessions.value = [session, { ...session, id: 3, title: '另一会话' }]
+  await model.select(2)
+  model.draft.value.content = '旧会话草稿'
+  const stalePage = { items: [session], page: 1, pageSize: 20, total: 1 }
+  let finish!: () => void
+  api.sessions.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(stalePage)
+      }),
+  )
+  const listing = model.list()
+  api.session.mockRejectedValueOnce(new ApiError(status))
+  await model.select(2, true)
+  finish()
+  await listing
+  expect(model.current.value).toBeUndefined()
+  expect(model.messages.value).toHaveLength(0)
+  expect(model.sessions.value.map((item) => item.id)).toEqual([3])
+  expect(model.draft.value.content).toBe('')
+  expect(model.older.value).toBeNull()
+  expect(model.retrySession.value).toBeUndefined()
+  expect(model.warning.value).toContain('无权')
+  await model.select(2)
+  expect(model.draft.value.content).toBe('')
 })
 it('restores paged history in order and isolates drafts between sessions', async () => {
   const detail = {

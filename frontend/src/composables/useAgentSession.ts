@@ -57,6 +57,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
   )
   let stream: AbortController | undefined
   let sessionScope = new AbortController()
+  let listRevision = 0
   onScopeDispose(() => {
     lifetime.abort()
     sessionScope.abort()
@@ -75,6 +76,19 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     historyErrors.value.clear()
     warning.value = ''
     disconnected.value = false
+  }
+  function discardUnavailable(error: unknown, id = current.value?.id) {
+    if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) return false
+    // A page requested before access was lost could restore the old title.
+    listRevision++
+    reset()
+    if (id !== undefined) {
+      drafts.delete(id)
+      sessions.value = sessions.value.filter((session) => session.id !== id)
+    }
+    draft.value = empty()
+    warning.value = explain(error)
+    return true
   }
   watch(
     () => auth.token,
@@ -98,15 +112,16 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     loadingList.value = true
     listError.value = false
     const page = next ? historyPage.value + 1 : 1
+    const revision = listRevision
     try {
       const data = await agentApi.sessions(token, page, signal)
-      if (signal.aborted || staleAuth()) return
+      if (signal.aborted || staleAuth() || revision !== listRevision) return
       const items = next ? [...sessions.value, ...data.items] : data.items
       sessions.value = Array.from(new Map(items.map((s) => [s.id, s])).values())
       historyPage.value = page
       moreSessions.value = data.items.length > 0 && page * data.pageSize < data.total
     } catch {
-      if (!signal.aborted && !staleAuth()) listError.value = true
+      if (!signal.aborted && !staleAuth() && revision === listRevision) listError.value = true
     } finally {
       loadingList.value = false
     }
@@ -169,12 +184,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
       )
     } catch (error) {
       if (controller.signal.aborted || staleAuth()) return
-      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-        reset()
-        draft.value = empty()
-        warning.value = explain(error)
-        return
-      }
+      if (discardUnavailable(error)) return
       disconnected.value = true
       warning.value = '连接已中断，回答可能不完整。请重新连接以同步进度。'
     }
@@ -192,12 +202,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
       else if (stream && !active.value) stream.abort()
     } catch (error) {
       if (scope.aborted || staleAuth()) return
-      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-        reset()
-        draft.value = empty()
-        warning.value = explain(error)
-        return
-      }
+      if (discardUnavailable(error)) return
       historyErrors.value.add(id)
       if (active.value?.run.id === id) disconnected.value = true
     }
@@ -234,9 +239,9 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
       if (history.length) void Promise.all([replay(), replay(), replay()])
     } catch (error) {
       if (scope.aborted || staleAuth()) return
+      if (discardUnavailable(error, id)) return
       if (!append) retrySession.value = id
-      warning.value =
-        error instanceof ApiError && error.status === 403 ? explain(error) : '会话记录加载失败，请重试。'
+      warning.value = '会话记录加载失败，请重试。'
     } finally {
       loading.value = false
     }

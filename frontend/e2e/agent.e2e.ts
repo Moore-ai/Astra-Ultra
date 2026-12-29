@@ -142,7 +142,9 @@ async function setup(page: Page) {
     if (p === '/agent/runs/12/stream') {
       const after = Number(url.searchParams.get('afterSeq'))
       cursors.push(after)
-      const chunk = after === 0 ? events.slice(0, 2) : after === 2 ? events.slice(1, 4) : []
+      // A premature finish must not skip the approval at seq 4. Replay also
+      // repeats the last acknowledged text delta to exercise deduplication.
+      const chunk = after === 0 ? [events[0], events[1], events[7]] : after === 2 ? events.slice(1, 4) : []
       const body = chunk
         .map((e) => 'id: ' + e.seq + '\nevent: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n')
         .join('')
@@ -171,6 +173,54 @@ async function setup(page: Page) {
   return { errors, cursors, writes }
 }
 for (const width of [1440, 1024]) {
+  for (const code of ['AUTH_ACCOUNT_DISABLED', 'TOKEN_EXPIRED', 'FORBIDDEN'] as const) {
+    test(`synthetic Agent stream stops on ${code} at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await page.clock.install()
+      const { errors, writes } = await setup(page)
+      const attempts: string[] = []
+      await page.route('**/api/agent/runs/12/stream**', async (route) => {
+        const req = route.request()
+        expect(req.headers().authorization).toBe('Bearer synthetic')
+        attempts.push(new URL(req.url()).search)
+        return route.fulfill({
+          status: code === 'FORBIDDEN' ? 403 : 401,
+          json: { code, requestId: 'synthetic', message: '拒绝访问' } satisfies S['ApiError'],
+        })
+      })
+      await page.goto('/work')
+      await page.getByRole('button', { name: 'AI 助手', exact: true }).click()
+      const modal = page.getByRole('dialog', { name: 'AI 助手' })
+      const editor = modal.getByLabel('向 AI 助手提问')
+      await editor.fill(question)
+      await editor.press('Enter')
+      if (code === 'FORBIDDEN') {
+        await expect(modal.getByRole('alert')).toContainText('无权访问')
+        await expect(modal.getByText(question, { exact: true })).toHaveCount(0)
+        await expect(modal.getByRole('button', { name: '重新连接' })).toHaveCount(0)
+        await expect(editor).toHaveValue('')
+        await expect(page).toHaveURL(/\/work$/)
+      } else {
+        const reason = code === 'AUTH_ACCOUNT_DISABLED' ? 'disabled' : 'expired'
+        await expect(page).toHaveURL(new RegExp('/login[?]reason=' + reason + '$'))
+        await expect(modal).toHaveCount(0)
+      }
+      expect(await page.evaluate(() => !!sessionStorage.getItem('astra.session.token'))).toBe(
+        code === 'FORBIDDEN',
+      )
+      await page.clock.fastForward(65_000)
+      expect(attempts).toEqual(['?afterSeq=0'])
+      expect(writes).toEqual(['/agent/sessions', '/agent/sessions/9/runs'])
+      expect(errors).toEqual([])
+      const dir = process.env.ASTRA_EVIDENCE_DIR
+      if (dir)
+        await page.screenshot({
+          path: dir + '/agent-' + code + '-' + width + 'x900.png',
+          animations: 'disabled',
+        })
+    })
+  }
+
   test(
     'synthetic Agent reconciles a lost rejection response without repeating the write at ' + width + 'px',
     async ({ page }) => {
@@ -187,7 +237,7 @@ for (const width of [1440, 1024]) {
       await expect(cancel).toBeEnabled()
       await expect(modal.getByRole('button', { name: '停止生成' })).toHaveCount(0)
       await cancel.click()
-    await expect(modal.getByText(/已同步最新状态/)).toBeVisible()
+      await expect(modal.getByText(/已同步最新状态/)).toBeVisible()
       await expect(modal.locator('.answer-body')).toHaveText('已取消本次复测任务创建。')
       await expect(editor).toBeEnabled()
       await modal.getByRole('button', { name: '关闭 AI 助手' }).click()
