@@ -41,13 +41,34 @@ beforeEach(async () => {
     routes: [{ path: '/', component: UsersView }],
   })
   await router.push('/')
-  view = mount(UsersView, { global: { plugins: [pinia, router] } })
+  view = mount(UsersView, { attachTo: document.body, global: { plugins: [pinia, router] } })
   await flushPromises()
 })
 afterEach(() => {
   view.unmount()
   sessionStorage.clear()
 })
+it('combines keyword, role and status on the first page and resets an empty filter', async () => {
+  await view.get('input[type=search]').setValue('  周明 ')
+  await view.get('select[aria-label="按角色筛选"]').setValue('MANAGER')
+  list.mockResolvedValueOnce({ ...page, items: [], total: 0 })
+  await view.get('select[aria-label="按状态筛选"]').setValue('DISABLED')
+  await flushPromises()
+  expect(list).toHaveBeenLastCalledWith(
+    'synthetic',
+    { q: '周明', role: 'MANAGER', status: 'DISABLED', page: 1, pageSize: 20 },
+    expect.any(AbortSignal),
+  )
+  await view.get('.state button').trigger('click')
+  await flushPromises()
+  expect(list).toHaveBeenLastCalledWith(
+    'synthetic',
+    { q: undefined, role: undefined, status: undefined, page: 1, pageSize: 20 },
+    expect.any(AbortSignal),
+  )
+  expect(view.get('tbody').text()).toContain('周明')
+})
+
 it('blocks removal of the last enabled administrator even if the role distribution says two', async () => {
   await view.get('tbody button').trigger('click')
   await flushPromises()
@@ -76,4 +97,52 @@ it('fails closed on a failed admin check and permits a deliberate retry', async 
   await flushPromises()
   expect(view.get('[role=alert]').text()).toContain('操作未完成')
   expect(view.get<HTMLInputElement>('input[value="OPS"]').element.checked).toBe(true)
+})
+
+it('keeps long account values wrapped while exposing the complete sticky operation column', async () => {
+  list.mockResolvedValueOnce({
+    ...page,
+    items: [
+      {
+        ...other,
+        account: 'ACCOUNT-2026-超长账号-值-不会撑爆表格',
+        name: '这是一个很长的中文姓名用于验证单元格换行',
+        departmentName: '超长部门名称用于验证固定表格布局',
+        position: '超长岗位名称用于验证内容不会遮挡操作列',
+        builtin: true,
+      },
+    ],
+  })
+  await view.get('form').trigger('submit')
+  await flushPromises()
+
+  const table = view.get('table')
+  const operation = view.get('.operation-cell')
+  expect(table.find('caption').text()).toContain('账号列表')
+  expect(table.findAll('thead th').every((header) => header.attributes('scope') === 'col')).toBe(true)
+  expect(table.find('col.operation-column').exists()).toBe(true)
+  expect(operation.text()).toContain('内置账号 · 不可停用')
+  expect(operation.find('small').attributes('title')).toBe('内置账号 · 不可停用')
+  expect(view.get('.scroll').attributes('tabindex')).toBe('0')
+  expect(operation.classes()).toContain('operation-cell')
+})
+
+it('keeps the dialog open on a status failure and returns focus after cancel', async () => {
+  list.mockResolvedValue({ ...page, items: [{ ...other, role: 'OPS' }] })
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  const opener = view.get('[data-user-id="2"] button').element as HTMLButtonElement
+  opener.focus()
+  await view.get('[data-user-id="2"] button.danger').trigger('click')
+  await flushPromises()
+  expect(view.get('dialog .secondary').element).toBe(document.activeElement)
+
+  vi.mocked(changeUser).mockRejectedValueOnce(new Error('network'))
+  await view.get('dialog .primary').trigger('click')
+  await flushPromises()
+  expect(view.get('dialog')).toBeTruthy()
+  expect(view.get('[role=alert]').text()).toContain('操作未完成')
+
+  await view.get('dialog .secondary').trigger('click')
+  expect(document.activeElement).toBe(opener)
 })

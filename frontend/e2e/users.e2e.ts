@@ -28,6 +28,16 @@ for (const width of [1440, 1024]) {
         position: '值班主管',
         builtin: false,
       },
+      {
+        ...admin,
+        id: 3,
+        account: 'ACCOUNT-2026-超长账号-值-不会撑爆表格',
+        name: '这是一个很长的中文姓名用于验证单元格换行',
+        departmentName: '超长部门名称用于验证固定表格布局',
+        position: '超长岗位名称用于验证内容不会遮挡操作列',
+        role: 'FRONTLINE',
+        builtin: false,
+      },
     ]
     const writes: string[] = []
     const errors: string[] = []
@@ -50,7 +60,8 @@ for (const width of [1440, 1024]) {
           (u) => u.name.includes(q) && (!role || u.role === role) && (!status || u.status === status),
         )
         const active = users.filter((u) => u.status === 'ACTIVE').length
-        const count = users.filter((u) => u.role === 'ADMIN').length
+        const roleCounts: Record<string, number> = {}
+        for (const user of users) roleCounts[user.role] = (roleCounts[user.role] ?? 0) + 1
         return ok({
           page: 1,
           pageSize,
@@ -60,7 +71,7 @@ for (const width of [1440, 1024]) {
             total: users.length,
             active,
             disabled: users.length - active,
-            roleCounts: { ADMIN: count, OPS: users.length - count },
+            roleCounts,
           },
         } satisfies S['AdminUserList'])
       }
@@ -90,13 +101,56 @@ for (const width of [1440, 1024]) {
           animations: 'disabled',
         })
     }
+    const scroll = page.locator('.scroll')
+    if (width <= 1024)
+      await expect.poll(() => scroll.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+    const operation = row(1).locator('.operation-cell')
+    await expect(operation).toContainText('内置账号 · 不可停用')
+    await expect(operation.locator('small')).toHaveAttribute('title', '内置账号 · 不可停用')
+    await expect
+      .poll(() =>
+        operation.evaluate((el) => {
+          const wrapper = el.closest('.scroll')
+          if (!wrapper) return false
+          const cell = el.getBoundingClientRect()
+          const viewport = wrapper.getBoundingClientRect()
+          return cell.right <= viewport.right + 1 && cell.width >= 180
+        }),
+      )
+      .toBe(true)
     await snap('list')
+    await expect(page.locator('.stats strong span')).toHaveCount(4)
+    if (width === 1024) {
+      await expect(page.getByText(/横向滚动查看更多列/)).toBeVisible()
+      const account = row(1).locator('.account-cell')
+      const left = (await account.boundingBox())!.x
+      const right = (await operation.boundingBox())!.x
+      await scroll.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth
+      })
+      expect(await scroll.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+      expect((await account.boundingBox())!.x).toBeCloseTo(left, 0)
+      expect((await operation.boundingBox())!.x).toBeCloseTo(right, 0)
+      await snap('scrolled')
+      await scroll.evaluate((el) => {
+        el.scrollLeft = 0
+      })
+    }
     await act(1, '修改角色').click()
     await role('运维人员').check()
     await expect(page.getByText(/至少保留一个系统管理员/)).toBeVisible()
     await expect(page.getByRole('button', { name: '保存角色' })).toBeDisabled()
     await snap('protected')
     await page.getByRole('button', { name: '取消' }).click()
+    await expect(act(1, '修改角色')).toBeFocused()
+    await page.getByLabel('按角色筛选').selectOption('OPS')
+    await expect(row(3)).toHaveCount(0)
+    await expect(row(2)).toBeVisible()
+    await page.getByLabel('按状态筛选').selectOption('DISABLED')
+    await page.getByRole('button', { name: '清空筛选' }).click()
+    await expect(row(1)).toBeVisible()
+    await expect(page.getByLabel('按角色筛选')).toHaveValue('')
+    await expect(page.getByLabel('按状态筛选')).toHaveValue('')
     await page.getByLabel('搜索账号').fill('周明')
     await expect(row(1)).toHaveCount(0)
     await act(2, '停用').click()

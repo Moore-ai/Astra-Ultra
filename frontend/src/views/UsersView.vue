@@ -22,6 +22,9 @@ const token = auth.token
 const result = shallowRef<S['AdminUserList']>()
 const search = ref('')
 const q = ref('')
+const roleFilter = ref<Role | ''>('')
+const statusFilter = ref<S['AccountStatus'] | ''>('')
+const filtered = computed(() => Boolean(q.value || roleFilter.value || statusFilter.value))
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -33,15 +36,14 @@ const saving = ref(false)
 const checking = ref(false)
 const lastAdmin = ref(false)
 const failure = ref('')
+const returnFocus = shallowRef<HTMLElement>()
 const stats = computed(() => result.value?.stats)
 const pages = computed(() =>
   result.value ? Math.max(1, Math.ceil(result.value.total / result.value.pageSize)) : 1,
 )
 const page = computed(() => result.value?.page ?? 1)
 const distribution = computed(() =>
-  Object.entries(roleNames)
-    .map(([key, label]) => label + ' ' + (stats.value?.roleCounts[key] ?? 0))
-    .join(' · '),
+  Object.entries(roleNames).map(([key, label]) => label + ' ' + (stats.value?.roleCounts[key] ?? 0)),
 )
 let request: AbortController | undefined
 let check: AbortController | undefined
@@ -55,6 +57,11 @@ const blocked = computed(
     lastAdmin.value ||
     (action.value === 'role' && newRole.value === chosen.value.role),
 )
+const saveLabel = computed(() => {
+  if (!saving.value) return action.value === 'role' ? '保存角色' : '确认停用'
+  if (action.value === 'role') return '保存中…'
+  return chosen.value?.status === 'DISABLED' ? '启用中…' : '停用中…'
+})
 function canDisable(user: User) {
   return !user.builtin && user.id !== auth.user?.id
 }
@@ -66,10 +73,21 @@ async function load(number = 1) {
   try {
     const data = await listAdminUsers(
       token,
-      { page: number, pageSize: 20, q: q.value || undefined },
+      {
+        page: number,
+        pageSize: 20,
+        q: q.value || undefined,
+        role: roleFilter.value || undefined,
+        status: statusFilter.value || undefined,
+      },
       controller.signal,
     )
     if (controller.signal.aborted || token !== auth.token) return
+    const lastPage = Math.max(1, Math.ceil(data.total / data.pageSize))
+    if (number > lastPage && !data.items.length) {
+      await load(lastPage)
+      return
+    }
     result.value = data
   } catch (e) {
     if (controller.signal.aborted) return
@@ -86,10 +104,20 @@ function submit() {
   notice.value = ''
   void load()
 }
-watch(search, () => {
-  clearTimeout(timer)
-  timer = setTimeout(submit, 250)
-})
+function resetFilters() {
+  roleFilter.value = ''
+  statusFilter.value = ''
+  search.value = ''
+  submit()
+}
+watch(
+  search,
+  () => {
+    clearTimeout(timer)
+    timer = setTimeout(submit, 250)
+  },
+  { flush: 'sync' },
+)
 onMounted(() => load())
 onBeforeUnmount(() => {
   clearTimeout(timer)
@@ -100,10 +128,17 @@ onBeforeUnmount(() => {
 function close() {
   if (saving.value) return
   check?.abort()
-  dialog.value?.close()
+  dialog.value?.close?.()
   chosen.value = undefined
   failure.value = ''
   checking.value = false
+  restoreFocus()
+}
+function restoreFocus() {
+  const target = returnFocus.value
+  returnFocus.value = undefined
+  if (!target?.isConnected) return
+  target.focus()
 }
 async function checkAdmins(user: User) {
   check?.abort()
@@ -129,6 +164,8 @@ async function checkAdmins(user: User) {
 async function open(user: User, mode: 'status' | 'role') {
   if (saving.value || busy.value || chosen.value) return
   if (mode === 'status' && user.status === 'ACTIVE' && !canDisable(user)) return
+  const active = document.activeElement
+  returnFocus.value = active instanceof HTMLElement ? active : undefined
   chosen.value = user
   action.value = mode
   newRole.value = user.role
@@ -141,6 +178,8 @@ async function open(user: User, mode: 'status' | 'role') {
   }
   await nextTick()
   dialog.value?.showModal?.()
+  await nextTick()
+  dialog.value?.querySelector<HTMLButtonElement>('footer .secondary')?.focus()
   await checkAdmins(user)
 }
 async function save() {
@@ -166,8 +205,9 @@ async function save() {
       action.value === 'role'
         ? '已更新 ' + updated.name + ' 的角色为' + roleNames[updated.role]
         : (enabling ? '已启用 ' : '已停用 ') + updated.name
-    dialog.value?.close()
+    dialog.value?.close?.()
     chosen.value = undefined
+    restoreFocus()
     await load(page.value)
   } catch (e) {
     const message =
@@ -179,6 +219,7 @@ async function save() {
     if (enabling) {
       notice.value = message
       chosen.value = undefined
+      restoreFocus()
     } else failure.value = message
   } finally {
     saving.value = false
@@ -204,7 +245,10 @@ async function save() {
         停用账号<strong>{{ stats.disabled }}</strong>
       </div>
       <div>
-        角色分布<strong :title="distribution">{{ distribution }}</strong>
+        角色分布
+        <strong
+          ><span v-for="item in distribution" :key="item">{{ item }}</span></strong
+        >
       </div>
     </div>
     <div class="card" :aria-busy="busy">
@@ -215,25 +259,52 @@ async function save() {
             aria-label="搜索账号"
             type="search"
             maxlength="100"
-            placeholder="搜索账号、姓名、部门、岗位或角色"
+            placeholder="搜索账号、姓名、部门或岗位"
         /></label>
-        <small v-if="result">共 {{ result.total }} 个账号</small>
+        <select v-model="roleFilter" aria-label="按角色筛选" @change="submit">
+          <option value="">全部角色</option>
+          <option v-for="(label, role) in roleNames" :key="role" :value="role">{{ label }}</option>
+        </select>
+        <select v-model="statusFilter" aria-label="按状态筛选" @change="submit">
+          <option value="">全部状态</option>
+          <option value="ACTIVE">已启用</option>
+          <option value="DISABLED">已停用</option>
+        </select>
+        <small v-if="result"
+          ><span v-if="result.items.length" class="scroll-hint">横向滚动查看更多列 · </span>共
+          {{ result.total }} 个账号</small
+        >
       </form>
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
       <div class="state" v-if="error" role="alert">
-        {{ error }} <button class="secondary" @click="load()">重试</button>
+        {{ error }} <button class="secondary" type="button" @click="load()">重试</button>
       </div>
       <div v-else-if="busy" class="state" role="status">正在加载账号…</div>
       <div v-else-if="result && !result.items.length" class="state">
-        没有匹配的账号 <button v-if="q" @click="search = ''">清空搜索</button>
+        没有匹配的账号 <button v-if="filtered" type="button" @click="resetFilters">清空筛选</button>
       </div>
-      <div v-else-if="result" class="scroll" tabindex="0" aria-label="账号表格">
+      <div v-else-if="result" class="scroll" role="region" tabindex="0" aria-label="账号表格">
         <table>
+          <caption class="sr-only">
+            账号列表
+          </caption>
+          <colgroup>
+            <col class="account-column" />
+            <col class="name-column" />
+            <col class="department-column" />
+            <col class="position-column" />
+            <col class="role-column" />
+            <col class="leader-column" />
+            <col class="status-column" />
+            <col class="operation-column" />
+          </colgroup>
           <thead>
             <tr>
               <th
                 v-for="column in ['账号', '姓名', '部门', '岗位', '角色', '直属主管', '状态', '操作']"
                 :key="column"
+                scope="col"
+                :class="{ 'operation-header': column === '操作' }"
               >
                 {{ column }}
               </th>
@@ -241,12 +312,12 @@ async function save() {
           </thead>
           <tbody>
             <tr v-for="user in result.items" :key="user.id" :data-user-id="user.id">
-              <td>
-                <code>{{ user.account }}</code>
+              <td class="account-cell">
+                <code :title="user.account">{{ user.account }}</code>
               </td>
-              <th scope="row">{{ user.name }}</th>
-              <td>{{ user.departmentName }}</td>
-              <td>{{ user.position }}</td>
+              <th scope="row" :title="user.name">{{ user.name }}</th>
+              <td :title="user.departmentName">{{ user.departmentName }}</td>
+              <td :title="user.position">{{ user.position }}</td>
               <td>
                 <span class="tag">{{ roleNames[user.role] }}</span>
               </td>
@@ -256,21 +327,30 @@ async function save() {
                   user.status === 'ACTIVE' ? '启用' : '停用'
                 }}</span>
               </td>
-              <td>
-                <button :disabled="saving" @click="open(user, 'role')">修改角色</button>
-                <small v-if="user.builtin && user.status === 'ACTIVE'">内置账号 · 不可停用</small>
-                <button
-                  v-else-if="user.status === 'ACTIVE'"
-                  class="danger"
-                  :title="canDisable(user) ? '停用' : '不能停用当前登录账号'"
-                  :disabled="saving || !canDisable(user)"
-                  @click="open(user, 'status')"
-                >
-                  停用
-                </button>
-                <button v-else :disabled="saving" @click="open(user, 'status')">
-                  {{ saving && chosen?.id === user.id ? '启用中…' : '启用' }}
-                </button>
+              <td class="operation-cell">
+                <div class="operation-actions">
+                  <button type="button" :disabled="saving" @click="open(user, 'role')">修改角色</button>
+                  <small
+                    v-if="user.builtin && user.status === 'ACTIVE'"
+                    class="operation-note"
+                    title="内置账号 · 不可停用"
+                  >
+                    内置账号 · 不可停用
+                  </small>
+                  <button
+                    v-else-if="user.status === 'ACTIVE'"
+                    class="danger"
+                    :title="canDisable(user) ? '停用' : '不能停用当前登录账号'"
+                    :disabled="saving || !canDisable(user)"
+                    type="button"
+                    @click="open(user, 'status')"
+                  >
+                    停用
+                  </button>
+                  <button v-else type="button" :disabled="saving" @click="open(user, 'status')">
+                    {{ saving && chosen?.id === user.id ? '启用中…' : '启用' }}
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -278,12 +358,22 @@ async function save() {
       </div>
       <footer v-if="result">
         <small>系统管理员账号不参与业务会话与工作台。</small>
-        <button class="secondary" :disabled="busy || page === 1" @click="load(page - 1)">上一页</button>
+        <button class="secondary" type="button" :disabled="busy || page === 1" @click="load(page - 1)">
+          上一页
+        </button>
         <span>{{ page }} / {{ pages }}</span>
-        <button class="secondary" :disabled="busy || page >= pages" @click="load(page + 1)">下一页</button>
+        <button class="secondary" type="button" :disabled="busy || page >= pages" @click="load(page + 1)">
+          下一页
+        </button>
       </footer>
     </div>
-    <dialog v-if="chosen" ref="dialog" aria-labelledby="change-title" @cancel.prevent="close">
+    <dialog
+      v-if="chosen"
+      ref="dialog"
+      aria-modal="true"
+      aria-labelledby="change-title"
+      @cancel.prevent="close"
+    >
       <template v-if="action === 'status'">
         <h2 id="change-title">停用账号「{{ chosen.name }}」？</h2>
         <p>停用后该账号将立即无法登录和发送消息，历史记录仍按权限保留。此操作会记入审计日志。</p>
@@ -304,15 +394,21 @@ async function save() {
       </template>
       <p v-if="checking" role="status">正在核实管理员数量…</p>
       <p v-else-if="failure" role="alert">
-        {{ failure }} <button v-if="lastAdmin" @click="checkAdmins(chosen)">重试</button>
+        {{ failure }} <button v-if="lastAdmin" type="button" @click="checkAdmins(chosen)">重试</button>
       </p>
       <p v-else-if="lastAdmin && (action === 'status' || newRole !== 'ADMIN')" role="alert">
         至少保留一个系统管理员账号，无法移除最后一个系统管理员。
       </p>
       <footer>
-        <button class="secondary" autofocus :disabled="saving" @click="close">取消</button>
-        <button class="primary" :class="{ disable: action === 'status' }" :disabled="blocked" @click="save">
-          {{ saving ? '处理中…' : action === 'role' ? '保存角色' : '确认停用' }}
+        <button class="secondary" type="button" autofocus :disabled="saving" @click="close">取消</button>
+        <button
+          class="primary"
+          type="button"
+          :class="{ disable: action === 'status' }"
+          :disabled="blocked"
+          @click="save"
+        >
+          {{ saveLabel }}
         </button>
       </footer>
     </dialog>
@@ -363,10 +459,36 @@ p {
 }
 .stats div:last-child strong {
   font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 30px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.card {
+  container-type: inline-size;
+}
+.scroll-hint {
+  display: none;
+}
+@container (width < 1040px) {
+  .scroll-hint {
+    display: inline;
+  }
+  .account-cell,
+  thead th:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--color-bg-card);
+    border-right: 1px solid var(--color-border-subtle);
+  }
+  thead th:first-child {
+    background: var(--color-bg-footer);
+  }
+  .operation-cell,
+  .operation-header {
+    border-left: 1px solid var(--color-border-subtle);
+  }
 }
 form,
 footer,
@@ -377,15 +499,28 @@ dialog label {
   gap: 10px;
 }
 form {
-  justify-content: space-between;
+  flex-wrap: wrap;
   margin-bottom: 14px;
+}
+form small {
+  margin-left: auto;
+}
+form select {
+  height: 38px;
+  padding: 0 8px;
+  color: var(--color-text-primary);
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border-default);
+  border-radius: 9px;
+  font-size: 13px;
 }
 form label {
   background: var(--color-bg-search);
   border: 1px solid transparent;
   border-radius: 9px;
   padding: 0 10px;
-  width: min(420px, 75%);
+  flex: 1 1 240px;
+  max-width: 420px;
   color: var(--color-text-tertiary);
 }
 form label:focus-within {
@@ -403,27 +538,111 @@ form input {
   color: var(--color-text-primary);
 }
 .scroll {
-  overflow: auto;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+}
+.scroll:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+  border-radius: 8px;
 }
 table {
   border-collapse: collapse;
-  min-width: 900px;
+  min-width: 1040px;
   width: 100%;
+  table-layout: fixed;
   font-size: 13px;
   text-align: left;
+}
+caption.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.account-column {
+  width: 100px;
+}
+.name-column {
+  width: 144px;
+}
+.department-column {
+  width: 154px;
+}
+.position-column {
+  width: 150px;
+}
+.role-column {
+  width: 112px;
+}
+.leader-column {
+  width: 100px;
+}
+.status-column {
+  width: 82px;
+}
+.operation-column {
+  width: 198px;
 }
 th,
 td {
   padding: 12px 8px;
   border-bottom: 1px solid var(--color-border-subtle);
   overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
 }
 thead {
   background: var(--color-bg-footer);
   color: var(--color-text-tertiary);
 }
-td:last-child {
+.operation-header,
+.operation-cell {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background: var(--color-bg-card);
+  box-shadow: -8px 0 12px -12px rgba(24, 33, 50, 0.42);
+}
+.operation-header {
+  z-index: 3;
+  background: var(--color-bg-footer);
+}
+.operation-cell {
+  white-space: normal;
+  vertical-align: middle;
+}
+.operation-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  min-width: 0;
+}
+.operation-actions button {
+  flex: 0 0 auto;
   white-space: nowrap;
+}
+.operation-note {
+  display: block;
+  flex: 1 1 100%;
+  min-width: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.account-cell code {
+  display: block;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 td button,
 .state button,
@@ -490,6 +709,7 @@ dialog::backdrop {
 dialog p {
   font-size: 13px;
   margin-top: 10px;
+  overflow-wrap: anywhere;
 }
 fieldset {
   border: none;
