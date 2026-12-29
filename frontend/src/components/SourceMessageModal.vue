@@ -5,6 +5,7 @@ import type { components } from '../api/generated'
 import { ApiError } from '../api/client'
 import { getMessageContext, listMessages, type Message } from '../api/history'
 import { useAuth } from '../stores/auth'
+import { conversationName } from '../utils/conversationName'
 
 type Context = components['schemas']['MessageContext']
 
@@ -38,6 +39,8 @@ const highlightedId = ref<number>()
 const actualConversationId = computed(() => conversation.value?.id ?? props.conversationId)
 
 let requestController: AbortController | undefined
+let olderController: AbortController | undefined
+let locateController: AbortController | undefined
 let generation = 0
 let previousFocus: Element | null = null
 
@@ -99,7 +102,17 @@ function unavailableMessage(error: unknown): string {
   return '消息加载失败，请稍后重试。'
 }
 
+function cancelRequests() {
+  generation++
+  requestController?.abort()
+  olderController?.abort()
+  locateController?.abort()
+  loadingOlder.value = false
+  busy.value = false
+}
+
 function reset() {
+  cancelRequests()
   messages.value = []
   conversation.value = undefined
   failure.value = ''
@@ -110,12 +123,11 @@ function reset() {
 }
 
 async function load() {
-  requestController?.abort()
+  reset()
   requestController = new AbortController()
   const signal = requestController.signal
   const token = auth.token
-  const currentGeneration = ++generation
-  reset()
+  const currentGeneration = generation
 
   if (!token) {
     failure.value = '登录已过期，请重新登录。'
@@ -157,6 +169,8 @@ async function load() {
 
 async function locate(id: number) {
   if (!isValidId(id)) return
+  locateController?.abort()
+  olderFailure.value = ''
   if (messages.value.some((message) => message.id === id)) {
     highlight(id)
     return
@@ -165,11 +179,12 @@ async function locate(id: number) {
   const token = auth.token
   const conversationId = actualConversationId.value
   if (!token || !conversationId) return
+  const controller = (locateController = new AbortController())
   const currentGeneration = generation
   try {
-    const result = await getMessageContext(token, id, { before: 6, after: 6 }, requestController?.signal)
+    const result = await getMessageContext(token, id, { before: 6, after: 6 }, controller.signal)
+    if (controller.signal.aborted || currentGeneration !== generation || token !== auth.token) return
     if (
-      currentGeneration !== generation ||
       result.anchor.id !== id ||
       result.anchor.conversationId !== conversationId ||
       result.conversation.id !== conversationId
@@ -179,7 +194,7 @@ async function locate(id: number) {
     merge([...result.before, result.anchor, ...result.after])
     highlight(id)
   } catch (error) {
-    if (currentGeneration === generation && !(error instanceof DOMException && error.name === 'AbortError')) {
+    if (currentGeneration === generation && !controller.signal.aborted && token === auth.token) {
       olderFailure.value = unavailableMessage(error)
     }
   }
@@ -189,28 +204,39 @@ async function loadOlder() {
   const conversationId = actualConversationId.value
   const token = auth.token
   const cursor = olderCursor.value ?? messages.value[0]?.id
-  if (!token || !isValidId(conversationId) || !isValidId(cursor) || loadingOlder.value || !hasOlder.value) return
+  if (!token || !isValidId(conversationId) || !isValidId(cursor) || loadingOlder.value || !hasOlder.value)
+    return
 
   const element = scrollBox.value
   const previousHeight = element?.scrollHeight ?? 0
   const previousTop = element?.scrollTop ?? 0
-  const controller = new AbortController()
+  const controller = (olderController = new AbortController())
   const currentGeneration = generation
   loadingOlder.value = true
   olderFailure.value = ''
   try {
     const page = await listMessages(token, conversationId, { beforeId: cursor, limit: 12 }, controller.signal)
-    if (currentGeneration !== generation || controller.signal.aborted) return
+    if (currentGeneration !== generation || controller.signal.aborted || token !== auth.token) return
+    if (page.items.some((item) => item.conversationId !== conversationId))
+      throw new Error('Unexpected conversation')
+    const next = page.items.reduce((first, row) => Math.min(first, row.id), cursor)
+    if (page.hasMore && next >= cursor) throw new Error('Non-advancing cursor')
     merge(page.items)
-    const first = messages.value[0]?.id
-    const next = page.nextBeforeId ?? page.items[0]?.id ?? first
     olderCursor.value = next
-    hasOlder.value = page.hasMore && next !== undefined && next !== cursor
+    hasOlder.value = page.hasMore
     await nextTick()
     if (element && previousHeight) element.scrollTop = previousTop + element.scrollHeight - previousHeight
   } catch (error) {
-    if (currentGeneration === generation && !controller.signal.aborted) {
-      olderFailure.value = unavailableMessage(error).replace('消息加载失败，请稍后重试。', '更早消息加载失败，请重试。')
+    if (currentGeneration === generation && !controller.signal.aborted && token === auth.token) {
+      if (error instanceof ApiError && [403, 404].includes(error.status)) {
+        reset()
+        failure.value = unavailableMessage(error)
+        return
+      }
+      olderFailure.value = unavailableMessage(error).replace(
+        '消息加载失败，请稍后重试。',
+        '更早消息加载失败，请重试。',
+      )
     }
   } finally {
     if (currentGeneration === generation) loadingOlder.value = false
@@ -225,7 +251,7 @@ function openConversation() {
 }
 
 function close() {
-  requestController?.abort()
+  cancelRequests()
   const element = dialog.value
   if (element?.open) {
     try {
@@ -257,15 +283,11 @@ onMounted(() => {
   void load()
 })
 
-watch(
-  () => [props.messageId, props.conversationId] as const,
-  ([nextMessageId, nextConversationId], [oldMessageId, oldConversationId]) => {
-    if (nextMessageId !== oldMessageId || nextConversationId !== oldConversationId) void load()
-  },
-)
+watch([() => props.messageId, () => props.conversationId, () => auth.token], load)
 
 onBeforeUnmount(() => {
-  requestController?.abort()
+  cancelRequests()
+  dialog.value?.close?.()
 })
 </script>
 
@@ -286,7 +308,13 @@ onBeforeUnmount(() => {
             messages.find((message) => message.id === props.messageId)?.code
           }}</code>
         </div>
-        <button ref="closeButton" class="icon-button" data-action="close" aria-label="关闭消息原文" @click="close">
+        <button
+          ref="closeButton"
+          class="icon-button"
+          data-action="close"
+          aria-label="关闭消息原文"
+          @click="close"
+        >
           ×
         </button>
       </header>
@@ -295,7 +323,7 @@ onBeforeUnmount(() => {
         <div class="meta-bar">
           <span class="conversation-name">
             <span class="type-tag">{{ conversation.type === 'GROUP' ? '群聊' : '单聊' }}</span>
-            {{ conversation.name }}
+            {{ conversationName(conversation) }}
           </span>
           <span v-if="messages.find((message) => message.id === props.messageId)" class="sender-meta">
             {{ messages.find((message) => message.id === props.messageId)?.senderName }}
@@ -319,7 +347,13 @@ onBeforeUnmount(() => {
           <small>当前显示 {{ messages.length }} 条可见消息</small>
         </div>
 
-        <div ref="scrollBox" class="message-list" role="log" aria-live="polite" :aria-busy="busy || loadingOlder">
+        <div
+          ref="scrollBox"
+          class="message-list"
+          role="log"
+          aria-live="polite"
+          :aria-busy="busy || loadingOlder"
+        >
           <div v-if="olderFailure" class="inline-error" role="alert">{{ olderFailure }}</div>
           <article
             v-for="message in messages"

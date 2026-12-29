@@ -5,6 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { components } from '../api/generated'
 import SourceMessageModal from './SourceMessageModal.vue'
 import { useAuth } from '../stores/auth'
+import { ApiError } from '../api/client'
 
 type Schemas = components['schemas']
 
@@ -86,7 +87,9 @@ const context = {
   after: [reply],
 } satisfies Schemas['MessageContext']
 
-function mountModal(props: Partial<{ messageId: number; conversationId: number; contextOnly: boolean }> = {}) {
+function mountModal(
+  props: Partial<{ messageId: number; conversationId: number; contextOnly: boolean }> = {},
+) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const auth = useAuth()
@@ -150,6 +153,65 @@ describe('SourceMessageModal', () => {
     )
     expect(wrapper.text()).toContain('更早的记录。')
     expect(wrapper.get('#source-message-803').classes()).toContain('anchor')
+  })
+
+  it('aborts older pages when the source changes and accepts paging on the new anchor', async () => {
+    const wrapper = mountModal()
+    await flushPromises()
+    let finish!: () => void
+    mocks.listMessages.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ items: [{ ...older, id: 782, content: '旧窗口' }], hasMore: false })
+        }),
+    )
+    await wrapper.get('[data-action="load-older"]').trigger('click')
+    const signal = mocks.listMessages.mock.calls[0][3] as AbortSignal
+    mocks.getMessageContext.mockResolvedValueOnce({ ...context, anchor: reply, after: [] })
+    await wrapper.setProps({ messageId: 804 })
+    await flushPromises()
+    finish()
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.text()).not.toContain('旧窗口')
+    expect(wrapper.get('[data-action="load-older"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('#source-message-804').classes()).toContain('anchor')
+    wrapper.unmount()
+  })
+
+  it.each([403, 404])('clears previously visible content after a %i conversation page', async (status) => {
+    const wrapper = mountModal()
+    await flushPromises()
+    mocks.listMessages.mockRejectedValueOnce(new ApiError(status))
+    await wrapper.get('[data-action="load-older"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('无权查看')
+    expect(wrapper.text()).not.toContain(anchor.content)
+    expect(wrapper.find('[data-action="open-conversation"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a newer cached selection when an earlier remote reference arrives late', async () => {
+    mocks.getMessageContext.mockResolvedValueOnce({
+      ...context,
+      before: [{ ...older, replyTo: { messageId: 700 } }],
+    })
+    const wrapper = mountModal()
+    await flushPromises()
+    let finish!: () => void
+    mocks.getMessageContext.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...context, anchor: { ...older, id: 700, content: '较早引用' } })
+        }),
+    )
+    await wrapper.get('[data-reply-id="700"]').trigger('click')
+    await wrapper.get('[data-reply-id="803"]').trigger('click')
+    finish()
+    await flushPromises()
+    expect(wrapper.get('#source-message-803').classes()).toContain('anchor')
+    expect(wrapper.text()).not.toContain('较早引用')
+    wrapper.unmount()
   })
 
   it('opens the conversation at the anchor without a question id', async () => {
