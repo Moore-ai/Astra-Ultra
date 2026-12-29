@@ -83,7 +83,7 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
             meta: { title: 'Skill 管理' },
           },
           { path: 'model', component: () => import('../views/ModelView.vue'), meta: { title: '模型配置' } },
-          section('audit', '审计日志', 'admin'),
+          { path: 'audit', component: () => import('../views/AuditView.vue'), meta: { title: '审计日志' } },
         ],
       },
       section('/403', '无权访问该页面', 'account'),
