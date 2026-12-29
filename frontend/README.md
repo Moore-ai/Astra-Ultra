@@ -29,4 +29,4 @@ src/
 - 依赖清单依据 `docs/technical-design.md` §1：Vue 3、Vue Router、Pinia、Element Plus（按需引入）、Axios、@microsoft/fetch-event-source、markdown-it、DOMPurify、dayjs；测试使用 Vitest。
 - `src/styles/tokens.css` 映射 [设计令牌](../docs/design-tokens.json)和 Element Plus 主题，通用控件样式位于 `src/styles/base.css`。令牌获批变更后，运行 `node scripts/tokens.mjs` 更新 CSS。用 `node scripts/tokens.mjs --check` 只读检查文件是否同步。
 - `npm run verify` 串行检查 OpenAPI、生成类型、ESLint、Vitest 和包含 vue-tsc 的构建。契约调整后运行 `npm run api:generate` 并提交生成文件。用 `import type { operations, components } from './generated'` 在 src/api 内引用。
-- 后续接入 Playwright。跨组约定见 [并行开发指南](../docs/parallel-development.md)。
+- 构建后执行 `npx playwright install chromium` 和 `npm run test:e2e`，默认启动 Vite preview。设置 `ASTRA_E2E_URL` 时直接测试部署入口及反向代理，见[完整命令](../README.md)。跨组约定见 [并行开发指南](../docs/parallel-development.md)。
