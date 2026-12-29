@@ -101,7 +101,13 @@ for (const width of [1440, 1024]) {
           animations: 'disabled',
         })
     }
-    await page.goto('/admin/audit')
+    // Session restoration and lazy route loading precede the first audit request.
+    // Check the injected response before measuring the UI's recovery path.
+    const [unavailableResponse] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === '/api/admin/audit-logs'),
+      page.goto('/admin/audit'),
+    ])
+    expect(unavailableResponse.status()).toBe(503)
     await expect(page.getByRole('alert')).toContainText('审计日志加载失败')
     await page.getByRole('button', { name: '重试' }).click()
     await expect(rows).toHaveCount(20)
