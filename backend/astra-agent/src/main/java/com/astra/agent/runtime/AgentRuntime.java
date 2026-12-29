@@ -505,15 +505,17 @@ public class AgentRuntime implements RunResumeTrigger {
       return runs.updateIfStatus(waitingRun, AgentRunStatus.RUNNING);
     });
     if (!waiting) {
-      approvals.decideIfPending(approval.id(), ApprovalDecision.REJECTED,
+      boolean decided = approvals.decideIfPending(approval.id(), ApprovalDecision.REJECTED,
           OffsetDateTime.now(clock), "运行已取消");
-      toolCalls.updateIfStatus(pending.withStatus(ToolCallStatus.CANCELLED,
+      boolean cancelled = toolCalls.updateIfStatus(pending.withStatus(ToolCallStatus.CANCELLED,
           OffsetDateTime.now(clock), "运行已结束，未执行", null, null),
           ToolCallStatus.PENDING_APPROVAL);
-      traces.append(run.id(), AgentTraceType.APPROVAL_DECIDED, payload(
-          "approvalId", approval.id(),
-          "decision", ApprovalDecision.REJECTED.name(),
-          "toolStatus", ToolCallStatus.CANCELLED.name()));
+      if (decided && cancelled) {
+        traces.append(run.id(), AgentTraceType.APPROVAL_DECIDED, payload(
+            "approvalId", approval.id(),
+            "decision", ApprovalDecision.REJECTED.name(),
+            "toolStatus", ToolCallStatus.CANCELLED.name()));
+      }
       return HandleResult.STOPPED;
     }
     return HandleResult.PAUSED;

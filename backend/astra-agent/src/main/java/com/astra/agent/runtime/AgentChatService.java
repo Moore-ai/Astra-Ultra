@@ -22,6 +22,7 @@ import com.astra.agent.session.MessageRole;
 import com.astra.agent.skill.SkillAdminService;
 import com.astra.agent.support.AgentAccess;
 import com.astra.agent.support.AgentLocks;
+import com.astra.agent.support.AgentTransactions;
 import com.astra.agent.view.AgentViews;
 import com.astra.common.api.PageResult;
 import com.astra.common.error.BusinessException;
@@ -60,6 +61,7 @@ public class AgentChatService {
   private final AgentTraceService traces;
   private final AuditService audit;
   private final AgentLocks locks;
+  private final AgentTransactions transactions;
   private final Clock clock;
 
   public AgentChatService(AgentSessionRepository sessions, AgentMessageRepository messages,
@@ -69,7 +71,7 @@ public class AgentChatService {
                           com.astra.agent.tool.ToolRegistry toolRegistry,
                           SkillAdminService skillAdminService,
                           AgentRuntime runtime, AgentTraceService traces, AuditService audit,
-                          AgentLocks locks, Clock clock) {
+                          AgentLocks locks, AgentTransactions transactions, Clock clock) {
     this.sessions = sessions;
     this.messages = messages;
     this.runs = runs;
@@ -83,6 +85,7 @@ public class AgentChatService {
     this.traces = traces;
     this.audit = audit;
     this.locks = locks;
+    this.transactions = transactions;
     this.clock = clock;
   }
 
@@ -293,46 +296,152 @@ public class AgentChatService {
     if (found.userId() != actor.userId()) {
       throw new BusinessException(ErrorCode.FORBIDDEN, "仅运行所属用户可取消运行");
     }
-    AgentRun cancelled = locks.withLock(AgentLocks.runKey(runId), () -> {
-      AgentRun latest = runs.findById(runId)
-          .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Agent 运行不存在"));
+    AgentRun cancelled;
+    try {
+      cancelled = locks.withLock(AgentLocks.runKey(runId),
+          () -> transactions.inTransaction(() -> cancelRunTx(actor, runId, requestId)));
+    } catch (StateRaceException ex) {
+      AgentRun latest = runs.findById(runId).orElse(null);
+      if (latest == null) {
+        throw new BusinessException(ErrorCode.NOT_FOUND, "Agent 运行不存在");
+      }
       if (latest.status().terminal()) {
         throw new BusinessException(ErrorCode.CONFLICT, "运行已结束");
       }
-      OffsetDateTime now = OffsetDateTime.now(clock);
-      runtime.markCancelled(runId);
-      for (ToolCall call : toolCalls.findByRunId(runId)) {
-        if (call.status() != ToolCallStatus.PENDING_APPROVAL) {
+      throw new BusinessException(ErrorCode.CONFLICT, "运行状态已变化，请重试");
+    }
+    runtime.markCancelled(runId);
+    return toSummary(cancelled);
+  }
+
+  private AgentRun cancelRunTx(CurrentUser actor, long runId, String requestId) {
+    AgentRun latest = runs.findById(runId)
+        .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Agent 运行不存在"));
+    if (latest.status().terminal()) {
+      throw new BusinessException(ErrorCode.CONFLICT, "运行已结束");
+    }
+    OffsetDateTime now = OffsetDateTime.now(clock);
+    for (ToolCall call : toolCalls.findByRunId(runId)) {
+      if (call.status() == ToolCallStatus.PENDING_APPROVAL) {
+        ToolApproval approval = approvals.findByToolCallId(call.id()).orElse(null);
+        if (approval == null) {
+          ToolCall cancelled = call.withStatus(ToolCallStatus.CANCELLED, now,
+              "运行已取消，未执行", null, null);
+          if (!toolCalls.updateIfStatus(cancelled, ToolCallStatus.PENDING_APPROVAL)) {
+            throw new StateRaceException();
+          }
+          ensureToolResult(runId, cancelled);
           continue;
         }
-        ToolApproval approval = approvals.findByToolCallId(call.id()).orElse(null);
-        if (approval != null && approval.pending()) {
-          approvals.decideIfPending(approval.id(), ApprovalDecision.REJECTED, now, "运行已取消");
-        }
-        toolCalls.updateIfStatus(call.withStatus(ToolCallStatus.CANCELLED, now,
-            "运行已取消，未执行", null, null), ToolCallStatus.PENDING_APPROVAL);
-        if (approval != null) {
-          traces.append(runId, AgentTraceType.APPROVAL_DECIDED, payload(
-              "approvalId", approval.id(),
-              "decision", ApprovalDecision.REJECTED.name(),
-              "toolStatus", ToolCallStatus.CANCELLED.name()));
+        if (approval.pending()) {
+          if (!approvals.decideIfPending(approval.id(), ApprovalDecision.REJECTED, now,
+              "运行已取消")) {
+            throw new StateRaceException();
+          }
+          ToolCall cancelled = call.withStatus(ToolCallStatus.CANCELLED, now,
+              "运行已取消，未执行", null, null);
+          if (!toolCalls.updateIfStatus(cancelled, ToolCallStatus.PENDING_APPROVAL)) {
+            throw new StateRaceException();
+          }
           audit.append(actor, new AuditService.Entry(AuditAction.AGENT_TOOL_REJECTED,
               AuditTarget.AGENT_TOOL_CALL, call.id(), call.toolName().wireName(),
               "取消运行关闭待审批工具", AuditService.Result.SUCCESS, requestId));
+          ensureApprovalDecided(runId, approval.id(), ApprovalDecision.REJECTED,
+              ToolCallStatus.CANCELLED);
+          ensureToolResult(runId, cancelled);
+          continue;
         }
+        // Decision already recorded (e.g. approval won a race): only reconcile the tool row.
+        ToolCall cancelled = call.withStatus(ToolCallStatus.CANCELLED, now,
+            "运行已取消，未执行", null, null);
+        if (!toolCalls.updateIfStatus(cancelled, ToolCallStatus.PENDING_APPROVAL)) {
+          throw new StateRaceException();
+        }
+        ensureApprovalDecided(runId, approval.id(), approval.decision(),
+            ToolCallStatus.CANCELLED);
+        ensureToolResult(runId, cancelled);
+      } else if (call.status() == ToolCallStatus.APPROVED) {
+        ToolApproval approval = approvals.findByToolCallId(call.id()).orElse(null);
+        ToolCall cancelled = call.withStatus(ToolCallStatus.CANCELLED, now,
+            "运行已取消，未执行", null, null);
+        if (!toolCalls.updateIfStatus(cancelled, ToolCallStatus.APPROVED)) {
+          throw new StateRaceException();
+        }
+        if (approval != null) {
+          ApprovalDecision decision = approval.decision();
+          if (decision == null) {
+            if (!approvals.decideIfPending(approval.id(), ApprovalDecision.REJECTED, now,
+                "运行已取消")) {
+              throw new StateRaceException();
+            }
+            decision = ApprovalDecision.REJECTED;
+            audit.append(actor, new AuditService.Entry(AuditAction.AGENT_TOOL_REJECTED,
+                AuditTarget.AGENT_TOOL_CALL, call.id(), call.toolName().wireName(),
+                "取消运行关闭待审批工具", AuditService.Result.SUCCESS, requestId));
+          }
+          ensureApprovalDecided(runId, approval.id(), decision, ToolCallStatus.CANCELLED);
+        }
+        ensureToolResult(runId, cancelled);
+      } else if (call.status() == ToolCallStatus.EXECUTING) {
+        throw new BusinessException(ErrorCode.CONFLICT, "写入工具正在执行，无法取消");
       }
-      AgentRun target = latest.withStatus(AgentRunStatus.CANCELLED, now, null, null);
-      if (!runs.updateIfStatus(target, latest.status())) {
-        throw new BusinessException(ErrorCode.CONFLICT, "运行状态已变化");
+    }
+    AgentRun target = latest.withStatus(AgentRunStatus.CANCELLED, now, null, null);
+    if (!runs.updateIfStatus(target, latest.status())) {
+      throw new StateRaceException();
+    }
+    traces.append(runId, AgentTraceType.RUN_FINISHED,
+        payload("status", AgentRunStatus.CANCELLED.name()));
+    audit.append(actor, new AuditService.Entry(AuditAction.AGENT_RUN_CANCELLED,
+        AuditTarget.AGENT_RUN, runId, "session:" + latest.sessionId(), "取消 Agent 运行",
+        AuditService.Result.SUCCESS, requestId));
+    return target;
+  }
+
+  private void ensureApprovalDecided(long runId, long approvalId, ApprovalDecision decision,
+                                     ToolCallStatus toolStatus) {
+    boolean exists = traceEvents.findByRunId(runId).stream().anyMatch(e ->
+        e.type() == AgentTraceType.APPROVAL_DECIDED
+            && Long.valueOf(approvalId).equals(asLong(e.payload().get("approvalId"))));
+    if (!exists) {
+      traces.append(runId, AgentTraceType.APPROVAL_DECIDED, payload(
+          "approvalId", approvalId,
+          "decision", decision.name(),
+          "toolStatus", toolStatus.name()));
+    }
+  }
+
+  private void ensureToolResult(long runId, ToolCall call) {
+    boolean exists = traceEvents.findByRunId(runId).stream().anyMatch(e ->
+        e.type() == AgentTraceType.TOOL_RESULT
+            && Long.valueOf(call.id()).equals(asLong(e.payload().get("toolCallId"))));
+    if (!exists) {
+      traces.append(runId, AgentTraceType.TOOL_RESULT, payload(
+          "toolCallId", call.id(),
+          "toolName", call.toolName().wireName(),
+          "status", call.status().name(),
+          "resultSummary", call.resultSummary()));
+    }
+  }
+
+  private static Long asLong(Object value) {
+    if (value instanceof Number number) {
+      return number.longValue();
+    }
+    if (value instanceof String text) {
+      try {
+        return Long.parseLong(text);
+      } catch (NumberFormatException ignored) {
+        return null;
       }
-      traces.append(runId, AgentTraceType.RUN_FINISHED,
-          payload("status", AgentRunStatus.CANCELLED.name()));
-      audit.append(actor, new AuditService.Entry(AuditAction.AGENT_RUN_CANCELLED,
-          AuditTarget.AGENT_RUN, runId, "session:" + latest.sessionId(), "取消 Agent 运行",
-          AuditService.Result.SUCCESS, requestId));
-      return target;
-    });
-    return toSummary(cancelled);
+    }
+    return null;
+  }
+
+  private static final class StateRaceException extends RuntimeException {
+    private StateRaceException() {
+      super(null, null, false, false);
+    }
   }
 
   private void validateContext(CurrentUser actor, List<AgentContextRef> refs) {

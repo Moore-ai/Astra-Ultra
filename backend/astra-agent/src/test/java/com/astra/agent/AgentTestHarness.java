@@ -39,6 +39,7 @@ import com.astra.agent.skill.SkillAdminService;
 import com.astra.agent.skill.SkillRepository;
 import com.astra.agent.support.AgentJson;
 import com.astra.agent.support.AgentLocks;
+import com.astra.agent.support.AgentTransactions;
 import com.astra.agent.tool.AnalyzeEventTool;
 import com.astra.agent.tool.CreateQuestionTool;
 import com.astra.agent.tool.CreateTaskTool;
@@ -82,6 +83,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 
 /**
  * Deterministic test harness: in-memory repositories, scripted Stub LLM, fake clock and Core /
@@ -118,6 +120,7 @@ public final class AgentTestHarness {
   public final InMemoryModelConfig modelConfigs = new InMemoryModelConfig();
 
   public final AgentLocks locks = new AgentLocks();
+  public final HarnessTransactions transactions = new HarnessTransactions();
   public final AgentEventBus eventBus = new AgentEventBus();
   public final AgentTraceService traces;
   public final ModelConfigCipher cipher;
@@ -158,11 +161,12 @@ public final class AgentTestHarness {
         promptBuilder, registry, llm, modelConfigService, core, core, properties, locks, clock, json,
         executor);
     this.approvedToolExecutor = new ApprovedToolExecutor(toolCalls, runs, registry, traces, core,
-        core, locks, clock);
+        core, locks, transactions, clock);
     this.approvalService = new AgentApprovalService(approvals, toolCalls, runs, traces, core,
-        approvedToolExecutor, core, runtime, locks, properties, clock);
+        approvedToolExecutor, core, runtime, locks, transactions, properties, clock);
     this.chatService = new AgentChatService(sessions, messages, runs, traceEvents, toolCalls,
-        approvals, promptBuilder, registry, skillService, runtime, traces, core, locks, clock);
+        approvals, promptBuilder, registry, skillService, runtime, traces, core, locks,
+        transactions, clock);
     this.sseService = new AgentSseService(eventBus, traces, runs, json, 15000L);
     this.controller = new AgentController(core, chatService, approvalService, sseService);
     this.adminController = new AgentAdminController(core, skillService, modelConfigService);
@@ -267,6 +271,8 @@ public final class AgentTestHarness {
     public final Map<Long, Message> messages = new LinkedHashMap<>();
     public final List<AuditRecord> audits = new ArrayList<>();
     public int sendCount;
+    public int failAuditRemaining;
+    public AuditAction failAuditAction;
     private final Clock clock;
 
     FakeCore(Clock clock) {
@@ -458,6 +464,11 @@ public final class AgentTestHarness {
 
     @Override
     public void append(CurrentUser actor, Entry entry) {
+      if (failAuditRemaining > 0
+          && (failAuditAction == null || failAuditAction == entry.actionType())) {
+        failAuditRemaining--;
+        throw new IllegalStateException("audit service unavailable");
+      }
       audits.add(new AuditRecord(actor == null ? null : actor.userId(), entry));
     }
   }
@@ -474,6 +485,7 @@ public final class AgentTestHarness {
     public final List<TaskCreateRecord> taskCreates = new ArrayList<>();
     public int questionSeq = 100;
     public int taskSeq = 200;
+    public int failAfterQuestionCreate;
 
     FakeWorkbench() {
       Question q = new Question(QUESTION_ID, "Q-101", "空调故障处理", "压缩机是否在保修期内？",
@@ -532,6 +544,10 @@ public final class AgentTestHarness {
         List<Question> updated = new ArrayList<>(event.questions());
         updated.add(created);
         events.put(event.id(), eventWith(event.id(), updated, event.tasks()));
+      }
+      if (failAfterQuestionCreate > 0) {
+        failAfterQuestionCreate--;
+        throw new IllegalStateException("workbench write failed");
       }
       return created;
     }
@@ -636,6 +652,95 @@ public final class AgentTestHarness {
 
     private record Step(List<LlmStreamEvent> events, RuntimeException failure) {}
   }
+
+  /**
+   * Test transaction manager: snapshots all mutable harness state and restores it on failure,
+   * mirroring database rollback for repository, audit and cross-module write doubles.
+   */
+  public final class HarnessTransactions implements AgentTransactions {
+    @Override
+    public <T> T inTransaction(Supplier<T> action) {
+      Snapshot snapshot = snapshot();
+      try {
+        return action.get();
+      } catch (RuntimeException | Error ex) {
+        restore(snapshot);
+        throw ex;
+      }
+    }
+
+    private Snapshot snapshot() {
+      Map<Long, List<AgentTraceEvent>> traceCopy = new LinkedHashMap<>();
+      traceEvents.data.forEach((runId, list) -> traceCopy.put(runId, new ArrayList<>(list)));
+      return new Snapshot(
+          new LinkedHashMap<>(sessions.data), sessions.seq,
+          new LinkedHashMap<>(messages.data), messages.seq,
+          new LinkedHashMap<>(runs.data), runs.seq,
+          traceCopy,
+          new LinkedHashMap<>(toolCalls.data), toolCalls.seq,
+          new LinkedHashMap<>(approvals.data), approvals.seq,
+          new LinkedHashMap<>(skills.data), skills.seq,
+          modelConfigs.stored,
+          new ArrayList<>(core.audits),
+          new LinkedHashMap<>(workbench.questions),
+          new LinkedHashMap<>(workbench.events),
+          new ArrayList<>(workbench.questionCreates),
+          new ArrayList<>(workbench.taskCreates),
+          workbench.questionSeq,
+          workbench.taskSeq);
+    }
+
+    private void restore(Snapshot s) {
+      replace(s.sessions, sessions.data);
+      sessions.seq = s.sessionSeq;
+      replace(s.messages, messages.data);
+      messages.seq = s.messageSeq;
+      replace(s.runs, runs.data);
+      runs.seq = s.runSeq;
+      traceEvents.data.clear();
+      s.traceEvents.forEach((runId, list) ->
+          traceEvents.data.put(runId, new ArrayList<>(list)));
+      replace(s.toolCalls, toolCalls.data);
+      toolCalls.seq = s.toolCallSeq;
+      replace(s.approvals, approvals.data);
+      approvals.seq = s.approvalSeq;
+      replace(s.skills, skills.data);
+      skills.seq = s.skillSeq;
+      modelConfigs.stored = s.modelConfigStored;
+      core.audits.clear();
+      core.audits.addAll(s.audits);
+      replace(s.questions, workbench.questions);
+      replace(s.events, workbench.events);
+      workbench.questionCreates.clear();
+      workbench.questionCreates.addAll(s.questionCreates);
+      workbench.taskCreates.clear();
+      workbench.taskCreates.addAll(s.taskCreates);
+      workbench.questionSeq = s.workbenchQuestionSeq;
+      workbench.taskSeq = s.workbenchTaskSeq;
+    }
+
+    private <K, V> void replace(Map<K, V> source, Map<K, V> target) {
+      target.clear();
+      target.putAll(source);
+    }
+  }
+
+  private record Snapshot(
+      Map<Long, AgentSession> sessions, long sessionSeq,
+      Map<Long, AgentMessage> messages, long messageSeq,
+      Map<Long, AgentRun> runs, long runSeq,
+      Map<Long, List<AgentTraceEvent>> traceEvents,
+      Map<Long, ToolCall> toolCalls, long toolCallSeq,
+      Map<Long, ToolApproval> approvals, long approvalSeq,
+      Map<Long, Skill> skills, long skillSeq,
+      ModelConfig modelConfigStored,
+      List<AuditRecord> audits,
+      Map<Long, WorkbenchQueryService.Question> questions,
+      Map<Long, WorkbenchQueryService.Event> events,
+      List<QuestionCreateRecord> questionCreates,
+      List<TaskCreateRecord> taskCreates,
+      int workbenchQuestionSeq,
+      int workbenchTaskSeq) {}
 
   // ---- In-memory repositories -------------------------------------------------------------
 
@@ -820,6 +925,9 @@ public final class AgentTestHarness {
   public final class InMemoryToolCalls implements ToolCallRepository {
     private long seq;
     private final Map<Long, ToolCall> data = new LinkedHashMap<>();
+    public ToolCallStatus failUpdateTo;
+    public int failUpdateRemaining;
+    public boolean failUpdateThrows;
 
     @Override
     public ToolCall insert(ToolCall call) {
@@ -844,6 +952,13 @@ public final class AgentTestHarness {
 
     @Override
     public boolean updateIfStatus(ToolCall call, ToolCallStatus expected) {
+      if (failUpdateRemaining > 0 && failUpdateTo == call.status()) {
+        failUpdateRemaining--;
+        if (failUpdateThrows) {
+          throw new IllegalStateException("tool call update failed");
+        }
+        return false;
+      }
       ToolCall existing = data.get(call.id());
       if (existing == null || existing.status() != expected) {
         return false;
@@ -861,6 +976,7 @@ public final class AgentTestHarness {
   public final class InMemoryApprovals implements ToolApprovalRepository {
     private long seq;
     private final Map<Long, ToolApproval> data = new LinkedHashMap<>();
+    public int failDecideRemaining;
 
     @Override
     public ToolApproval insert(ToolApproval approval) {
@@ -885,6 +1001,10 @@ public final class AgentTestHarness {
     @Override
     public boolean decideIfPending(long id, ApprovalDecision decision, OffsetDateTime decidedAt,
                                    String note) {
+      if (failDecideRemaining > 0) {
+        failDecideRemaining--;
+        return false;
+      }
       ToolApproval existing = data.get(id);
       if (existing == null || !existing.pending()) {
         return false;

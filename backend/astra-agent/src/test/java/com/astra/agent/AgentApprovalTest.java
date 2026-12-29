@@ -12,8 +12,16 @@ import com.astra.common.error.BusinessException;
 import com.astra.common.error.ErrorCode;
 import com.astra.common.security.CurrentUser;
 import com.astra.core.api.AuditAction;
+import com.astra.core.api.AuditService;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /** Approval state machine: owner-only, idempotent, conflicting directions, TTL and execution safety. */
@@ -357,5 +365,555 @@ class AgentApprovalTest {
     assertThat(h.workbench.questionCreates).isEmpty();
     assertThat(h.approvals.findPendingExpired(h.clock.instant()
         .atZone(h.clock.getZone()).toOffsetDateTime().plusYears(1))).isEmpty();
+  }
+
+  @Test
+  void interruptedApprovalDecisionRecoversOnSameDirectionRetryAndOppositeConflicts() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    // Simulate a crash after the approval decision persisted but before tool/audit/execution.
+    h.approvals.decideIfPending(approval.id(), ApprovalDecision.APPROVED,
+        OffsetDateTime.now(h.clock), "");
+
+    assertThatThrownBy(() -> h.approvalService.reject(h.core.requireCurrent(), approval.id(),
+        "反悔", "req_opposite"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.APPROVAL_ALREADY_DECIDED));
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+
+    h.llm.enqueueText("恢复执行成功");
+    AgentViews.ApprovalResult recovered = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_recover");
+    assertThat(recovered.decision()).isEqualTo(ApprovalDecision.APPROVED);
+    assertThat(recovered.toolStatus()).isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+    assertThat(h.traceTypes(created.runId())).containsSubsequence(
+        "approval_decided", "tool_result", "run_finished");
+    assertAllTraceSchemas(h, created.runId());
+
+    AgentViews.ApprovalResult replay = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_recover_again");
+    assertThat(replay.toolStatus()).isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+  }
+
+  @Test
+  void crashAfterDecisionAndToolStatusPersistedRecoversExecutionOnce() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    OffsetDateTime now = OffsetDateTime.now(h.clock);
+    h.approvals.decideIfPending(approval.id(), ApprovalDecision.APPROVED, now, "");
+    h.toolCalls.updateIfStatus(call.withStatus(ToolCallStatus.APPROVED, now, "", null, null),
+        ToolCallStatus.PENDING_APPROVAL);
+
+    assertThatThrownBy(() -> h.approvalService.reject(h.core.requireCurrent(), approval.id(),
+        null, "req_opposite"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.APPROVAL_ALREADY_DECIDED));
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().decision())
+        .isEqualTo(ApprovalDecision.APPROVED);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.APPROVED);
+
+    h.llm.enqueueText("中断后恢复完成");
+    AgentViews.ApprovalResult recovered = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_recover_approved");
+    assertThat(recovered.toolStatus()).isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void approvalAuditFailureRollsBackDecisionAndToolStatusThenRetryExecutesOnce() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    h.core.failAuditAction = AuditAction.AGENT_TOOL_APPROVED;
+    h.core.failAuditRemaining = 1;
+
+    assertThatThrownBy(() -> h.approvalService.confirm(h.core.requireCurrent(), approval.id(),
+        "req_audit_fail"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().pending()).isTrue();
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.WAITING_APPROVAL);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).isEmpty();
+    assertThat(h.traceTypes(created.runId())).containsExactly(
+        "run_started", "status", "tool_call", "approval_required");
+
+    h.llm.enqueueText("重试成功");
+    AgentViews.ApprovalResult retried = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_audit_retry");
+    assertThat(retried.toolStatus()).isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void rejectAuditFailureRollsBackAndInterruptedRejectRecovers() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startTaskApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    h.core.failAuditAction = AuditAction.AGENT_TOOL_REJECTED;
+    h.core.failAuditRemaining = 1;
+
+    assertThatThrownBy(() -> h.approvalService.reject(h.core.requireCurrent(), approval.id(),
+        "不要了", "req_reject_audit_fail"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().pending()).isTrue();
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).isEmpty();
+    assertThat(h.traceTypes(created.runId())).doesNotContain("approval_decided");
+
+    // Simulate a legacy partial rejection: decision persisted, tool row still pending.
+    OffsetDateTime now = OffsetDateTime.now(h.clock);
+    h.approvals.decideIfPending(approval.id(), ApprovalDecision.REJECTED, now, "不需要");
+    assertThatThrownBy(() -> h.approvalService.confirm(h.core.requireCurrent(), approval.id(),
+        "req_confirm_after_reject"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.APPROVAL_ALREADY_DECIDED));
+    h.llm.enqueueText("已取消创建");
+    AgentViews.ApprovalResult recovered = h.approvalService.reject(h.core.requireCurrent(),
+        approval.id(), "重试取消", "req_reject_recover");
+    assertThat(recovered.decision()).isEqualTo(ApprovalDecision.REJECTED);
+    assertThat(recovered.toolStatus()).isEqualTo(ToolCallStatus.REJECTED);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.REJECTED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).isEmpty();
+    assertThat(h.workbench.taskCreates).isEmpty();
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+    assertAllTraceSchemas(h, created.runId());
+
+    int traces = h.events(created.runId()).size();
+    AgentViews.ApprovalResult replay = h.approvalService.reject(h.core.requireCurrent(),
+        approval.id(), null, "req_reject_replay");
+    assertThat(replay.toolStatus()).isEqualTo(ToolCallStatus.REJECTED);
+    assertThat(h.events(created.runId())).hasSize(traces);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).hasSize(1);
+  }
+
+  @Test
+  void executorRollsBackBusinessWriteWhenSuccessStateUpdateFails() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    int questionsBefore = h.workbench.questions.size();
+    int eventQuestionsBefore = h.workbench.events.get(AgentTestHarness.EVENT_ID)
+        .questions().size();
+    h.toolCalls.failUpdateTo = ToolCallStatus.SUCCEEDED;
+    h.toolCalls.failUpdateRemaining = 1;
+
+    h.llm.enqueueText("执行回滚");
+    AgentViews.ApprovalResult result = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_success_update_fail");
+    assertThat(result.decision()).isEqualTo(ApprovalDecision.APPROVED);
+    assertThat(result.toolStatus()).isEqualTo(ToolCallStatus.FAILED);
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.workbench.questions).hasSize(questionsBefore);
+    assertThat(h.workbench.events.get(AgentTestHarness.EVENT_ID).questions())
+        .hasSize(eventQuestionsBefore);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.FAILED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED).get(0).entry().result())
+        .isEqualTo(AuditService.Result.FAILED);
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void executorRollsBackPartialWorkbenchWriteOnWorkbenchFailure() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    int questionsBefore = h.workbench.questions.size();
+    int eventQuestionsBefore = h.workbench.events.get(AgentTestHarness.EVENT_ID)
+        .questions().size();
+    h.workbench.failAfterQuestionCreate = 1;
+
+    h.llm.enqueueText("工作台失败");
+    AgentViews.ApprovalResult result = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_workbench_fail");
+    assertThat(result.toolStatus()).isEqualTo(ToolCallStatus.FAILED);
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.workbench.questions).hasSize(questionsBefore);
+    assertThat(h.workbench.events.get(AgentTestHarness.EVENT_ID).questions())
+        .hasSize(eventQuestionsBefore);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.FAILED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED).get(0).entry().result())
+        .isEqualTo(AuditService.Result.FAILED);
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void executorRollsBackBusinessWriteWhenExecutionAuditFails() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    int questionsBefore = h.workbench.questions.size();
+    h.core.failAuditAction = AuditAction.AGENT_TOOL_EXECUTED;
+    h.core.failAuditRemaining = 1;
+
+    h.llm.enqueueText("审计失败回滚");
+    AgentViews.ApprovalResult result = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_exec_audit_fail");
+    assertThat(result.toolStatus()).isEqualTo(ToolCallStatus.FAILED);
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.workbench.questions).hasSize(questionsBefore);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.FAILED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED).get(0).entry().result())
+        .isEqualTo(AuditService.Result.FAILED);
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void conditionalUpdateFailuresRollBackAndReReadWithoutContradictoryEvents() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+
+    h.approvals.failDecideRemaining = 1;
+    assertThatThrownBy(() -> h.approvalService.confirm(h.core.requireCurrent(), approval.id(),
+        "req_decide_race"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.CONFLICT));
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().pending()).isTrue();
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).isEmpty();
+    assertThat(h.traceTypes(created.runId())).containsExactly(
+        "run_started", "status", "tool_call", "approval_required");
+
+    h.toolCalls.failUpdateTo = ToolCallStatus.CANCELLED;
+    h.toolCalls.failUpdateRemaining = 1;
+    assertThatThrownBy(() -> h.chatService.cancelRun(h.core.requireCurrent(),
+        created.runId(), "req_cancel_race"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.CONFLICT));
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().pending()).isTrue();
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.WAITING_APPROVAL);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).isEmpty();
+    assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).isEmpty();
+    assertThat(h.traceTypes(created.runId())).containsExactly(
+        "run_started", "status", "tool_call", "approval_required");
+
+    AgentViews.RunSummary cancelled = h.chatService.cancelRun(h.core.requireCurrent(),
+        created.runId(), "req_cancel_retry");
+    assertThat(cancelled.status()).isEqualTo(AgentRunStatus.CANCELLED);
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().decision())
+        .isEqualTo(ApprovalDecision.REJECTED);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.CANCELLED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).hasSize(1);
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void cancelAuditFailureRollsBackRunApprovalToolAndTrace() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    h.core.failAuditAction = AuditAction.AGENT_TOOL_REJECTED;
+    h.core.failAuditRemaining = 1;
+
+    assertThatThrownBy(() -> h.chatService.cancelRun(h.core.requireCurrent(),
+        created.runId(), "req_cancel_audit_fail"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.WAITING_APPROVAL);
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().pending()).isTrue();
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).isEmpty();
+    assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).isEmpty();
+    assertThat(h.traceTypes(created.runId())).containsExactly(
+        "run_started", "status", "tool_call", "approval_required");
+
+    AgentViews.RunSummary cancelled = h.chatService.cancelRun(h.core.requireCurrent(),
+        created.runId(), "req_cancel_audit_retry");
+    assertThat(cancelled.status()).isEqualTo(AgentRunStatus.CANCELLED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).hasSize(1);
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void revokedOwnerCannotExecuteRecoveredApprovalThenRestoredOwnerExecutesOnce() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    OffsetDateTime now = OffsetDateTime.now(h.clock);
+    h.approvals.decideIfPending(approval.id(), ApprovalDecision.APPROVED, now, "");
+    h.toolCalls.updateIfStatus(call.withStatus(ToolCallStatus.APPROVED, now, "", null, null),
+        ToolCallStatus.PENDING_APPROVAL);
+
+    h.core.setRole(AgentTestHarness.USER_MAIN, CurrentUser.Role.ADMIN);
+    assertThatThrownBy(() -> h.approvalService.confirm(h.core.requireCurrent(), approval.id(),
+        "req_revoked"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).isEmpty();
+
+    h.core.setRole(AgentTestHarness.USER_MAIN, CurrentUser.Role.OPS);
+    h.core.setStatus(AgentTestHarness.USER_MAIN, CurrentUser.AccountStatus.DISABLED);
+    assertThatThrownBy(() -> h.approvalService.confirm(h.core.requireCurrent(), approval.id(),
+        "req_disabled"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThat(h.workbench.questionCreates).isEmpty();
+
+    h.core.setStatus(AgentTestHarness.USER_MAIN, CurrentUser.AccountStatus.ACTIVE);
+    h.llm.enqueueText("恢复权限执行");
+    AgentViews.ApprovalResult result = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_restored_exec");
+    assertThat(result.toolStatus()).isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  @Test
+  void nonOwnerAdminAndDisabledRejectAndCancelAreForbiddenWithStateIntact() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    CurrentUser outsider = h.core.users.get(AgentTestHarness.USER_OUTSIDER);
+
+    assertThatThrownBy(() -> h.approvalService.reject(outsider, approval.id(), null, "r1"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThatThrownBy(() -> h.approvalService.reject(h.admin(), approval.id(), null, "r2"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThatThrownBy(() -> h.chatService.cancelRun(outsider, created.runId(), "r3"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThatThrownBy(() -> h.chatService.cancelRun(h.admin(), created.runId(), "r4"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+
+    h.core.setStatus(AgentTestHarness.USER_MAIN, CurrentUser.AccountStatus.DISABLED);
+    assertThatThrownBy(() -> h.approvalService.confirm(h.core.requireCurrent(), approval.id(),
+        "r5"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    assertThatThrownBy(() -> h.approvalService.reject(h.core.requireCurrent(), approval.id(),
+        null, "r6"))
+        .isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    h.core.setStatus(AgentTestHarness.USER_MAIN, CurrentUser.AccountStatus.ACTIVE);
+
+    assertThat(h.approvals.findById(approval.id()).orElseThrow().pending()).isTrue();
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.WAITING_APPROVAL);
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).isEmpty();
+    assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).isEmpty();
+  }
+
+  @Test
+  void confirmAndCancelConcurrentRequestsLeaveOneCoherentOutcome() throws Exception {
+    for (int i = 0; i < 8; i++) {
+      AgentTestHarness h = new AgentTestHarness();
+      AgentViews.Session session = h.newSession();
+      AgentViews.RunCreated created = startQuestionApproval(h, session);
+      var call = h.toolCalls.findByRunId(created.runId()).get(0);
+      ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+      h.llm.enqueueText("并发确认完成");
+      CurrentUser owner = h.core.requireCurrent();
+      Outcome[] outcomes = runTogether(
+          () -> h.approvalService.confirm(owner, approval.id(), "req_confirm_race"),
+          () -> h.chatService.cancelRun(owner, created.runId(), "req_cancel_race"));
+      assertAllTraceSchemas(h, created.runId());
+      if (!h.workbench.questionCreates.isEmpty()) {
+        assertThat(h.workbench.questionCreates).hasSize(1);
+        assertThat(outcomes[0].error()).isNull();
+        assertThat(outcomes[1].error()).isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.CONFLICT));
+        assertThat(h.approvals.findById(approval.id()).orElseThrow().decision())
+            .isEqualTo(ApprovalDecision.APPROVED);
+        assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+            .isEqualTo(ToolCallStatus.SUCCEEDED);
+        assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+        assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).isEmpty();
+        assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).hasSize(1);
+        assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+        assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).isEmpty();
+        assertThat(h.events(created.runId()).stream()
+            .filter(e -> e.type().wireName().equals("run_finished"))
+            .noneMatch(e -> "CANCELLED".equals(e.payload().get("status")))).isTrue();
+      } else {
+        assertThat(outcomes[0].error()).isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.APPROVAL_ALREADY_DECIDED));
+        assertThat(outcomes[1].error()).isNull();
+        assertThat(h.approvals.findById(approval.id()).orElseThrow().decision())
+            .isEqualTo(ApprovalDecision.REJECTED);
+        assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+            .isEqualTo(ToolCallStatus.CANCELLED);
+        assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.CANCELLED);
+        assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).isEmpty();
+        assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).isEmpty();
+        assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).hasSize(1);
+        assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).hasSize(1);
+        long decided = h.events(created.runId()).stream()
+            .filter(e -> e.type().wireName().equals("approval_decided")).count();
+        long results = h.events(created.runId()).stream()
+            .filter(e -> e.type().wireName().equals("tool_result")).count();
+        assertThat(decided).isEqualTo(1);
+        assertThat(results).isEqualTo(1);
+      }
+    }
+  }
+
+  @Test
+  void confirmAndScheduledExpiryConcurrentRequestsLeaveOneCoherentOutcome() throws Exception {
+    for (int i = 0; i < 8; i++) {
+      AgentTestHarness h = new AgentTestHarness();
+      AgentViews.Session session = h.newSession();
+      AgentViews.RunCreated created = startQuestionApproval(h, session);
+      var call = h.toolCalls.findByRunId(created.runId()).get(0);
+      ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+      h.clock.advanceMinutes(10);
+      h.llm.enqueueText("过期后继续");
+      CurrentUser owner = h.core.requireCurrent();
+      Outcome[] outcomes = runTogether(
+          () -> h.approvalService.confirm(owner, approval.id(), "req_confirm_expiry"),
+          () -> h.approvalService.expirePending());
+      assertAllTraceSchemas(h, created.runId());
+      assertThat(outcomes[0].error()).isInstanceOfSatisfying(BusinessException.class,
+          ex -> assertThat(ex.code()).isEqualTo(ErrorCode.APPROVAL_ALREADY_DECIDED));
+      assertThat(outcomes[1].error()).isNull();
+      assertThat(h.workbench.questionCreates).isEmpty();
+      assertThat(h.approvals.findById(approval.id()).orElseThrow().decision())
+          .isEqualTo(ApprovalDecision.REJECTED);
+      assertThat(h.approvals.findById(approval.id()).orElseThrow().note()).contains("过期");
+      assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+          .isEqualTo(ToolCallStatus.CANCELLED);
+      assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+      assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).hasSize(1);
+      assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).isEmpty();
+      long decided = h.events(created.runId()).stream()
+          .filter(e -> e.type().wireName().equals("approval_decided")).count();
+      long results = h.events(created.runId()).stream()
+          .filter(e -> e.type().wireName().equals("tool_result")).count();
+      assertThat(decided).isEqualTo(1);
+      assertThat(results).isEqualTo(1);
+    }
+  }
+
+  @Test
+  void cancelAndScheduledExpiryConcurrentRequestsLeaveOneCoherentOutcome() throws Exception {
+    for (int i = 0; i < 8; i++) {
+      AgentTestHarness h = new AgentTestHarness();
+      AgentViews.Session session = h.newSession();
+      AgentViews.RunCreated created = startQuestionApproval(h, session);
+      var call = h.toolCalls.findByRunId(created.runId()).get(0);
+      ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+      h.clock.advanceMinutes(10);
+      CurrentUser owner = h.core.requireCurrent();
+      Outcome[] outcomes = runTogether(
+          () -> h.chatService.cancelRun(owner, created.runId(), "req_cancel_expiry"),
+          () -> h.approvalService.expirePending());
+      assertAllTraceSchemas(h, created.runId());
+      assertThat(h.workbench.questionCreates).isEmpty();
+      assertThat(h.approvals.findById(approval.id()).orElseThrow().decision())
+          .isEqualTo(ApprovalDecision.REJECTED);
+      assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+          .isEqualTo(ToolCallStatus.CANCELLED);
+      assertThat(h.audits(AuditAction.AGENT_TOOL_REJECTED)).hasSize(1);
+      assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).isEmpty();
+      long decided = h.events(created.runId()).stream()
+          .filter(e -> e.type().wireName().equals("approval_decided")).count();
+      long results = h.events(created.runId()).stream()
+          .filter(e -> e.type().wireName().equals("tool_result")).count();
+      assertThat(decided).isEqualTo(1);
+      assertThat(results).isEqualTo(1);
+      if (h.run(created.runId()).status() == AgentRunStatus.CANCELLED) {
+        assertThat(outcomes[0].error()).isNull();
+        assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).hasSize(1);
+        assertThat(h.traceTypes(created.runId())).contains("run_finished");
+      } else {
+        assertThat(outcomes[0].error()).isInstanceOfSatisfying(BusinessException.class,
+            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.CONFLICT));
+        assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).isEmpty();
+      }
+    }
+  }
+
+  private record Outcome(Object value, Throwable error) {}
+
+  private static Outcome[] runTogether(Callable<Object> first, Callable<Object> second)
+      throws Exception {
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch start = new CountDownLatch(1);
+    try {
+      Future<Outcome> f1 = pool.submit(() -> {
+        start.await();
+        return capture(first);
+      });
+      Future<Outcome> f2 = pool.submit(() -> {
+        start.await();
+        return capture(second);
+      });
+      start.countDown();
+      return new Outcome[] {f1.get(10, TimeUnit.SECONDS), f2.get(10, TimeUnit.SECONDS)};
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private static Outcome capture(Callable<Object> action) {
+    try {
+      return new Outcome(action.call(), null);
+    } catch (Throwable error) {
+      return new Outcome(null, error);
+    }
   }
 }
