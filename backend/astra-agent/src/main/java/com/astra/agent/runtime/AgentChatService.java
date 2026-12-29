@@ -414,7 +414,8 @@ public class AgentChatService {
   private void ensureToolResult(long runId, ToolCall call) {
     boolean exists = traceEvents.findByRunId(runId).stream().anyMatch(e ->
         e.type() == AgentTraceType.TOOL_RESULT
-            && Long.valueOf(call.id()).equals(asLong(e.payload().get("toolCallId"))));
+            && Long.valueOf(call.id()).equals(asLong(e.payload().get("toolCallId")))
+            && isTerminalTraceStatus(e.payload().get("status")));
     if (!exists) {
       traces.append(runId, AgentTraceType.TOOL_RESULT, payload(
           "toolCallId", call.id(),
@@ -422,6 +423,17 @@ public class AgentChatService {
           "status", call.status().name(),
           "resultSummary", call.resultSummary()));
     }
+  }
+
+  private static boolean isTerminalTraceStatus(Object status) {
+    if (status == null) {
+      return false;
+    }
+    String value = String.valueOf(status);
+    return ToolCallStatus.SUCCEEDED.name().equals(value)
+        || ToolCallStatus.FAILED.name().equals(value)
+        || ToolCallStatus.REJECTED.name().equals(value)
+        || ToolCallStatus.CANCELLED.name().equals(value);
   }
 
   private static Long asLong(Object value) {

@@ -217,6 +217,35 @@ class ApprovalTransactionMysqlTest {
   }
 
   @Test
+  void consecutiveToolExecutionAuditFailuresRollBackThenRetryPublishesTerminalResult() {
+    runner().run(context -> {
+      Fixture f = Fixture.prepare(context);
+      f.audit.failToolExecutedRemaining.set(2);
+
+      var first = f.approvals.confirm(f.actor, f.approval.id(), "req_mysql_double_audit");
+      assertThat(first.toolStatus()).isEqualTo(ToolCallStatus.APPROVED);
+      assertThat(f.count("SELECT COUNT(*) FROM wb_question_thread")).isZero();
+      assertThat(f.toolStatus()).isEqualTo("APPROVED");
+      assertThat(f.auditCount(AuditAction.AGENT_TOOL_EXECUTED, "SUCCESS")).isZero();
+      assertThat(f.auditCount(AuditAction.AGENT_TOOL_EXECUTED, "FAILED")).isZero();
+      assertThat(f.traceCount("tool_result")).isZero();
+
+      var retried = f.approvals.confirm(f.actor, f.approval.id(), "req_mysql_double_retry");
+      assertThat(retried.toolStatus()).isEqualTo(ToolCallStatus.SUCCEEDED);
+      assertThat(f.count("SELECT COUNT(*) FROM wb_question_thread")).isEqualTo(1);
+      assertThat(f.toolStatus()).isEqualTo("SUCCEEDED");
+      assertThat(f.auditCount(AuditAction.AGENT_TOOL_EXECUTED, "SUCCESS")).isEqualTo(1);
+      assertThat(f.auditCount(AuditAction.AGENT_TOOL_EXECUTED, "FAILED")).isZero();
+      assertThat(f.traceCount("tool_result")).isEqualTo(1);
+      String payload = f.jdbc.queryForObject(
+          "SELECT CAST(payload AS CHAR) FROM agent_trace_event "
+              + "WHERE run_id = ? AND trace_type = 'tool_result'",
+          String.class, f.runId());
+      assertThat(payload).contains("\"status\"").contains("SUCCEEDED");
+    });
+  }
+
+  @Test
   void decisionAuditFailureRollsBackApprovalAndToolThenRetryExecutesOnce() {
     runner().run(context -> {
       Fixture f = Fixture.prepare(context);
@@ -616,6 +645,7 @@ class ApprovalTransactionMysqlTest {
     private final JdbcTemplate jdbc;
     final AtomicInteger failAfterInsertApproved = new AtomicInteger();
     final AtomicInteger failAfterInsertToolExecutedSuccess = new AtomicInteger();
+    final AtomicInteger failToolExecutedRemaining = new AtomicInteger();
 
     MutableAuditService(JdbcTemplate jdbc) {
       this.jdbc = jdbc;
@@ -638,6 +668,11 @@ class ApprovalTransactionMysqlTest {
           && entry.result() == Result.SUCCESS
           && failAfterInsertToolExecutedSuccess.get() > 0
           && failAfterInsertToolExecutedSuccess.getAndDecrement() > 0) {
+        throw new IllegalStateException("audit unavailable");
+      }
+      if (entry.actionType() == AuditAction.AGENT_TOOL_EXECUTED
+          && failToolExecutedRemaining.get() > 0
+          && failToolExecutedRemaining.getAndDecrement() > 0) {
         throw new IllegalStateException("audit unavailable");
       }
     }

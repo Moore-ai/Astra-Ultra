@@ -556,12 +556,26 @@ public class AgentApprovalService {
     if (!decidedExists) {
       appendApprovalDecided(runId, approvalId, decision, call.status());
     }
-    boolean resultExists = existing.stream().anyMatch(e ->
-        e.type() == AgentTraceType.TOOL_RESULT
-            && Long.valueOf(call.id()).equals(asLong(e.payload().get("toolCallId"))));
-    if (!resultExists) {
-      appendToolResult(runId, call, outcome);
+    if (call.status().terminal()) {
+      boolean resultExists = existing.stream().anyMatch(e ->
+          e.type() == AgentTraceType.TOOL_RESULT
+              && Long.valueOf(call.id()).equals(asLong(e.payload().get("toolCallId")))
+              && isTerminalTraceStatus(e.payload().get("status")));
+      if (!resultExists) {
+        appendToolResult(runId, call, outcome);
+      }
     }
+  }
+
+  private static boolean isTerminalTraceStatus(Object status) {
+    if (status == null) {
+      return false;
+    }
+    String value = String.valueOf(status);
+    return ToolCallStatus.SUCCEEDED.name().equals(value)
+        || ToolCallStatus.FAILED.name().equals(value)
+        || ToolCallStatus.REJECTED.name().equals(value)
+        || ToolCallStatus.CANCELLED.name().equals(value);
   }
 
   private void appendApprovalDecided(long runId, long approvalId, ApprovalDecision decision,

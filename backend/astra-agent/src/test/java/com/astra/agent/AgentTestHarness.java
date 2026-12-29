@@ -84,6 +84,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Deterministic test harness: in-memory repositories, scripted Stub LLM, fake clock and Core /
@@ -158,8 +160,8 @@ public final class AgentTestHarness {
     this.promptBuilder = new PromptBuilder(workbench, core, core, json);
     this.skillService = new SkillAdminService(skills, core, core, clock);
     this.runtime = new AgentRuntime(runs, sessions, messages, toolCalls, approvals, skills, traces,
-        promptBuilder, registry, llm, modelConfigService, core, core, properties, locks, clock, json,
-        executor);
+        promptBuilder, registry, llm, modelConfigService, core, core, properties, locks,
+        transactions, clock, json, executor);
     this.approvedToolExecutor = new ApprovedToolExecutor(toolCalls, runs, registry, traces, core,
         core, locks, transactions, clock);
     this.approvalService = new AgentApprovalService(approvals, toolCalls, runs, traces, core,
@@ -660,13 +662,34 @@ public final class AgentTestHarness {
   public final class HarnessTransactions implements AgentTransactions {
     @Override
     public <T> T inTransaction(Supplier<T> action) {
+      boolean outermost = !TransactionSynchronizationManager.isSynchronizationActive();
+      if (outermost) {
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+      }
       Snapshot snapshot = snapshot();
+      T result;
       try {
-        return action.get();
+        result = action.get();
       } catch (RuntimeException | Error ex) {
+        if (outermost) {
+          TransactionSynchronizationManager.clearSynchronization();
+          TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
         restore(snapshot);
         throw ex;
       }
+      if (outermost) {
+        List<TransactionSynchronization> synchronizations =
+            new ArrayList<>(TransactionSynchronizationManager.getSynchronizations());
+        TransactionSynchronizationManager.clearSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(false);
+        for (TransactionSynchronization synchronization : synchronizations) {
+          synchronization.afterCommit();
+          synchronization.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+        }
+      }
+      return result;
     }
 
     private Snapshot snapshot() {

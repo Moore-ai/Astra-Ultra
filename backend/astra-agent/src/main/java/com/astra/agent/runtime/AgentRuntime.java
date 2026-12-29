@@ -1,6 +1,5 @@
 package com.astra.agent.runtime;
 
-import com.astra.agent.approval.ApprovalDecision;
 import com.astra.agent.approval.ToolApproval;
 import com.astra.agent.approval.ToolApprovalRepository;
 import com.astra.agent.config.AgentProperties;
@@ -24,6 +23,7 @@ import com.astra.agent.skill.SkillRepository;
 import com.astra.agent.support.AgentAccess;
 import com.astra.agent.support.AgentJson;
 import com.astra.agent.support.AgentLocks;
+import com.astra.agent.support.AgentTransactions;
 import com.astra.agent.tool.ToolArgumentValidator;
 import com.astra.agent.tool.ToolContext;
 import com.astra.agent.tool.ToolExecutionResult;
@@ -84,6 +84,7 @@ public class AgentRuntime implements RunResumeTrigger {
   private final AuditService audit;
   private final AgentProperties properties;
   private final AgentLocks locks;
+  private final AgentTransactions transactions;
   private final Clock clock;
   private final ObjectMapper json;
   private final Executor executor;
@@ -96,7 +97,8 @@ public class AgentRuntime implements RunResumeTrigger {
                       AgentTraceService traces, PromptBuilder promptBuilder, ToolRegistry registry,
                       LlmClient llmClient, ModelConfigService modelConfigService,
                       CurrentUserProvider currentUsers, AuditService audit,
-                      AgentProperties properties, AgentLocks locks, Clock clock, ObjectMapper json,
+                      AgentProperties properties, AgentLocks locks,
+                      AgentTransactions transactions, Clock clock, ObjectMapper json,
                       @Qualifier("agentRunExecutor") Executor executor) {
     this.runs = runs;
     this.sessions = sessions;
@@ -113,6 +115,7 @@ public class AgentRuntime implements RunResumeTrigger {
     this.audit = audit;
     this.properties = properties;
     this.locks = locks;
+    this.transactions = transactions;
     this.clock = clock;
     this.json = json;
     this.executor = executor;
@@ -483,42 +486,50 @@ public class AgentRuntime implements RunResumeTrigger {
       return HandleResult.DONE;
     }
 
-    ToolCall pending = toolCalls.insert(new ToolCall(0, run.id(), toolName, arguments,
-        ToolCallStatus.PENDING_APPROVAL, false, "", null, null, now, null, null));
-    appendToolCallTrace(pending, argumentsSummary);
-    OffsetDateTime expiresAt = now.plusMinutes(Math.max(1, properties.getApprovalTtlMinutes()));
-    ToolApproval approval = approvals.insert(new ToolApproval(0, pending.id(), run.userId(), null,
-        null, expiresAt, "", now));
-    traces.append(run.id(), AgentTraceType.APPROVAL_REQUIRED, payload(
-        "approvalId", approval.id(),
-        "toolCallId", pending.id(),
-        "toolName", toolName.wireName(),
-        "summary", argumentsSummary,
-        "expiresAt", expiresAt));
-    boolean waiting = locks.withLock(AgentLocks.runKey(run.id()), () -> {
+    boolean waiting;
+    try {
+      Boolean paused = locks.withLock(AgentLocks.runKey(run.id()), () ->
+          transactions.inTransaction(() -> {
+            AgentRun latest = runs.findById(run.id()).orElse(null);
+            if (latest == null || latest.status() != AgentRunStatus.RUNNING) {
+              return false;
+            }
+            ToolCall pending = toolCalls.insert(new ToolCall(0, run.id(), toolName, arguments,
+                ToolCallStatus.PENDING_APPROVAL, false, "", null, null, now, null, null));
+            appendToolCallTrace(pending, argumentsSummary);
+            OffsetDateTime expiresAt = now.plusMinutes(
+                Math.max(1, properties.getApprovalTtlMinutes()));
+            ToolApproval approval = approvals.insert(new ToolApproval(0, pending.id(),
+                run.userId(), null, null, expiresAt, "", now));
+            traces.append(run.id(), AgentTraceType.APPROVAL_REQUIRED, payload(
+                "approvalId", approval.id(),
+                "toolCallId", pending.id(),
+                "toolName", toolName.wireName(),
+                "summary", argumentsSummary,
+                "expiresAt", expiresAt));
+            AgentRun waitingRun = latest.withStatus(AgentRunStatus.WAITING_APPROVAL,
+                OffsetDateTime.now(clock), null, null);
+            if (!runs.updateIfStatus(waitingRun, AgentRunStatus.RUNNING)) {
+              throw new PauseStateRaceException();
+            }
+            return true;
+          }));
+      waiting = Boolean.TRUE.equals(paused);
+    } catch (PauseStateRaceException ex) {
       AgentRun latest = runs.findById(run.id()).orElse(null);
       if (latest == null || latest.status() != AgentRunStatus.RUNNING) {
-        return false;
+        return HandleResult.STOPPED;
       }
-      AgentRun waitingRun = latest.withStatus(AgentRunStatus.WAITING_APPROVAL,
-          OffsetDateTime.now(clock), null, null);
-      return runs.updateIfStatus(waitingRun, AgentRunStatus.RUNNING);
-    });
+      throw new BusinessException(ErrorCode.CONFLICT, "运行状态已变化，请重试");
+    }
     if (!waiting) {
-      boolean decided = approvals.decideIfPending(approval.id(), ApprovalDecision.REJECTED,
-          OffsetDateTime.now(clock), "运行已取消");
-      boolean cancelled = toolCalls.updateIfStatus(pending.withStatus(ToolCallStatus.CANCELLED,
-          OffsetDateTime.now(clock), "运行已结束，未执行", null, null),
-          ToolCallStatus.PENDING_APPROVAL);
-      if (decided && cancelled) {
-        traces.append(run.id(), AgentTraceType.APPROVAL_DECIDED, payload(
-            "approvalId", approval.id(),
-            "decision", ApprovalDecision.REJECTED.name(),
-            "toolStatus", ToolCallStatus.CANCELLED.name()));
-      }
       return HandleResult.STOPPED;
     }
-    return HandleResult.PAUSED;
+    // A fast subscriber may confirm and resume during after-commit. Only pause the worker when
+    // the run is still actually waiting; otherwise a synchronous resume already owns the run.
+    AgentRun afterPause = runs.findById(run.id()).orElse(null);
+    return afterPause != null && afterPause.status() == AgentRunStatus.WAITING_APPROVAL
+        ? HandleResult.PAUSED : HandleResult.STOPPED;
   }
 
   private void executeReadOnly(AgentRun run, CurrentUser actor, ToolHandler handler,
@@ -763,6 +774,12 @@ public class AgentRuntime implements RunResumeTrigger {
   }
 
   private enum HandleResult { DONE, PAUSED, STOPPED }
+
+  private static final class PauseStateRaceException extends RuntimeException {
+    private PauseStateRaceException() {
+      super(null, null, false, false);
+    }
+  }
 
   private record StepResult(String text, List<LlmToolCall> toolCalls,
                             LlmStreamEvent.Failed failure, boolean cancelled,

@@ -8,5 +8,9 @@ public enum ToolCallStatus {
   EXECUTING,
   SUCCEEDED,
   FAILED,
-  CANCELLED
+  CANCELLED;
+
+  public boolean terminal() {
+    return this == SUCCEEDED || this == FAILED || this == REJECTED || this == CANCELLED;
+  }
 }

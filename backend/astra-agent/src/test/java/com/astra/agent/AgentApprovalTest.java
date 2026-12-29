@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.astra.agent.approval.ApprovalDecision;
 import com.astra.agent.approval.ToolApproval;
+import com.astra.agent.run.AgentTraceEvent;
+import com.astra.agent.run.AgentTraceType;
 import com.astra.agent.run.ToolCallStatus;
 import com.astra.agent.session.AgentRunStatus;
 import com.astra.agent.view.AgentViews;
@@ -15,13 +17,17 @@ import com.astra.core.api.AuditAction;
 import com.astra.core.api.AuditService;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** Approval state machine: owner-only, idempotent, conflicting directions, TTL and execution safety. */
@@ -883,6 +889,149 @@ class AgentApprovalTest {
         assertThat(outcomes[0].error()).isInstanceOfSatisfying(BusinessException.class,
             ex -> assertThat(ex.code()).isEqualTo(ErrorCode.CONFLICT));
         assertThat(h.audits(AuditAction.AGENT_RUN_CANCELLED)).isEmpty();
+      }
+    }
+  }
+
+  @Test
+  void immediateConfirmInApprovalRequiredEventContinuesRunToTerminalState() {
+    ControlledExecutor executor = new ControlledExecutor();
+    AgentTestHarness h = new AgentTestHarness(executor);
+    AgentViews.Session session = h.newSession();
+    h.llm.enqueueToolCall("cq-fast", "create_question",
+        "{\"eventId\":2,\"title\":\"即时确认\",\"questionText\":\"是否立即执行？\","
+            + "\"assigneeId\":8,\"sourceMessageIds\":[803]}");
+    h.llm.enqueueText("问题单已创建完成。");
+    AgentViews.RunCreated created = h.startRun(session.id(), "收到审批事件后立即确认");
+    long runId = created.runId();
+
+    AtomicInteger approvalEvents = new AtomicInteger();
+    AtomicReference<Throwable> listenerError = new AtomicReference<>();
+    AtomicReference<AgentRunStatus> runStatusAtPublish = new AtomicReference<>();
+    AtomicReference<ToolCallStatus> toolStatusAtPublish = new AtomicReference<>();
+    AtomicReference<ApprovalDecision> decisionAtPublish = new AtomicReference<>();
+    h.eventBus.subscribe(runId, event -> {
+      if (event.type() != AgentTraceType.APPROVAL_REQUIRED
+          || approvalEvents.getAndIncrement() > 0) {
+        return;
+      }
+      try {
+        runStatusAtPublish.set(h.run(runId).status());
+        var call = h.toolCalls.findByRunId(runId).get(0);
+        toolStatusAtPublish.set(call.status());
+        ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+        decisionAtPublish.set(approval.decision());
+        h.approvalService.confirm(h.core.requireCurrent(), approval.id(),
+            "req_immediate_confirm");
+      } catch (Throwable error) {
+        listenerError.set(error);
+      }
+    });
+
+    // The controlled worker pauses and publishes approval_required; the listener confirms inside
+    // the event callback without any sleep or polling. The resumed step stays queued.
+    executor.runNext();
+
+    assertThat(listenerError.get()).isNull();
+    assertThat(approvalEvents.get()).isEqualTo(1);
+    assertThat(runStatusAtPublish.get()).isEqualTo(AgentRunStatus.WAITING_APPROVAL);
+    assertThat(toolStatusAtPublish.get()).isEqualTo(ToolCallStatus.PENDING_APPROVAL);
+    assertThat(decisionAtPublish.get()).isNull();
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertThat(h.toolCalls.findByRunId(runId).get(0).status())
+        .isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(executor.size()).isEqualTo(1);
+
+    executor.runAll();
+
+    assertThat(h.run(runId).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertThat(h.traceTypes(runId)).containsExactly(
+        "run_started", "status", "tool_call", "approval_required", "approval_decided",
+        "tool_result", "text_delta", "text", "run_finished");
+    List<AgentTraceEvent> results = h.events(runId).stream()
+        .filter(e -> e.type() == AgentTraceType.TOOL_RESULT).toList();
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0).payload().get("status")).isEqualTo("SUCCEEDED");
+    assertAllTraceSchemas(h, runId);
+  }
+
+  @Test
+  void consecutiveAuditFailuresRollBackThenRetryPublishesTerminalToolResult() {
+    AgentTestHarness h = new AgentTestHarness();
+    AgentViews.Session session = h.newSession();
+    AgentViews.RunCreated created = startQuestionApproval(h, session);
+    var call = h.toolCalls.findByRunId(created.runId()).get(0);
+    ToolApproval approval = h.approvals.findByToolCallId(call.id()).orElseThrow();
+    int questionsBefore = h.workbench.questions.size();
+    int eventQuestionsBefore = h.workbench.events.get(AgentTestHarness.EVENT_ID)
+        .questions().size();
+
+    // Execution success audit fails, then the follow-up markFailed audit also fails.
+    h.core.failAuditAction = AuditAction.AGENT_TOOL_EXECUTED;
+    h.core.failAuditRemaining = 2;
+    AgentViews.ApprovalResult first = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_double_audit_fail");
+
+    assertThat(first.decision()).isEqualTo(ApprovalDecision.APPROVED);
+    assertThat(first.toolStatus()).isEqualTo(ToolCallStatus.APPROVED);
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.workbench.questions).hasSize(questionsBefore);
+    assertThat(h.workbench.events.get(AgentTestHarness.EVENT_ID).questions())
+        .hasSize(eventQuestionsBefore);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.APPROVED);
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.WAITING_APPROVAL);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).isEmpty();
+    assertThat(h.events(created.runId())).noneMatch(e ->
+        e.type() == AgentTraceType.TOOL_RESULT);
+
+    h.llm.enqueueText("重试后执行成功。");
+    AgentViews.ApprovalResult retried = h.approvalService.confirm(h.core.requireCurrent(),
+        approval.id(), "req_double_audit_retry");
+
+    assertThat(retried.decision()).isEqualTo(ApprovalDecision.APPROVED);
+    assertThat(retried.toolStatus()).isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(h.workbench.questionCreates).hasSize(1);
+    assertThat(h.workbench.questions).hasSize(questionsBefore + 1);
+    assertThat(h.workbench.events.get(AgentTestHarness.EVENT_ID).questions())
+        .hasSize(eventQuestionsBefore + 1);
+    assertThat(h.toolCalls.findById(call.id()).orElseThrow().status())
+        .isEqualTo(ToolCallStatus.SUCCEEDED);
+    assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_APPROVED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED)).hasSize(1);
+    assertThat(h.audits(AuditAction.AGENT_TOOL_EXECUTED).get(0).entry().result())
+        .isEqualTo(AuditService.Result.SUCCESS);
+    List<AgentTraceEvent> results = h.events(created.runId()).stream()
+        .filter(e -> e.type() == AgentTraceType.TOOL_RESULT).toList();
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0).payload().get("status")).isEqualTo("SUCCEEDED");
+    assertThat(results.get(0).payload().get("toolCallId")).isEqualTo(call.id());
+    assertAllTraceSchemas(h, created.runId());
+  }
+
+  private static final class ControlledExecutor implements Executor {
+    private final ArrayDeque<Runnable> queue = new ArrayDeque<>();
+
+    @Override
+    public void execute(Runnable command) {
+      queue.add(command);
+    }
+
+    int size() {
+      return queue.size();
+    }
+
+    void runNext() {
+      Runnable task = queue.poll();
+      assertThat(task).isNotNull();
+      task.run();
+    }
+
+    void runAll() {
+      while (!queue.isEmpty()) {
+        queue.poll().run();
       }
     }
   }
