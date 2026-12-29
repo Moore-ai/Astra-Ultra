@@ -195,6 +195,18 @@ it('on network loss resumes at the server cursor without restarting the run', as
   expect(api.start).toHaveBeenCalledTimes(1)
   expect(model.disconnected.value).toBe(false)
 })
+it('clears the active session and ignores late SSE frames after the auth token changes', async () => {
+  await model.send()
+  const signal = stream.mock.calls[0][4]
+  useAuth().token = 'replacement-token'
+  push({ ...trace, type: 'text_delta', seq: 1, payload: { delta: '不应回写' } })
+  await flushPromises()
+
+  expect(signal.aborted).toBe(true)
+  expect(model.current.value).toBeUndefined()
+  expect(model.messages.value).toHaveLength(0)
+  expect(model.runs.value).toEqual({})
+})
 it('reconciles a failed cancellation request from the authoritative run state', async () => {
   await model.send()
   api.cancel.mockRejectedValueOnce(new ApiError(409, 'CONFLICT'))

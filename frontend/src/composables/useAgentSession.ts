@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, shallowRef } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { agentApi } from '../api/agent'
 import { ApiError } from '../api/client'
 import { streamAgent } from '../sse/agent'
@@ -23,7 +23,9 @@ function explain(error: unknown) {
 }
 
 export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
-  const token = useAuth().token
+  const auth = useAuth()
+  const token = auth.token
+  const staleAuth = () => auth.token !== token
   const lifetime = new AbortController()
   const { signal } = lifetime
   const drafts = new Map<number, AgentEntry>()
@@ -47,11 +49,11 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
   const historyErrors = ref(new Set<number>())
   const active = computed(() => Object.values(runs.value).find((r) => live(r.run)))
   const locked = computed(
-    () => !!active.value || pending.value || loading.value || deciding.value || stopping.value,
+    () => staleAuth() || !!active.value || pending.value || loading.value || deciding.value || stopping.value,
   )
   const count = computed(() => Array.from(draft.value.content).length)
   const ready = computed(
-    () => !locked.value && !retrySession.value && !!draft.value.content.trim() && count.value <= 500,
+    () => !staleAuth() && !locked.value && !retrySession.value && !!draft.value.content.trim() && count.value <= 500,
   )
   let stream: AbortController | undefined
   let sessionScope = new AbortController()
@@ -74,25 +76,37 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     warning.value = ''
     disconnected.value = false
   }
+  watch(
+    () => auth.token,
+    (next) => {
+      if (next === token) return
+      lifetime.abort()
+      reset()
+      drafts.clear()
+      sessions.value = []
+      draft.value = empty()
+      warning.value = '登录状态已变更，请重新打开 AI 助手。'
+    },
+  )
   function fresh() {
     if (locked.value) return
     reset()
     draft.value = empty()
   }
   async function list(next = false) {
-    if (loadingList.value) return
+    if (loadingList.value || staleAuth()) return
     loadingList.value = true
     listError.value = false
     const page = next ? historyPage.value + 1 : 1
     try {
       const data = await agentApi.sessions(token, page, signal)
-      if (signal.aborted) return
+      if (signal.aborted || staleAuth()) return
       const items = next ? [...sessions.value, ...data.items] : data.items
       sessions.value = Array.from(new Map(items.map((s) => [s.id, s])).values())
       historyPage.value = page
       moreSessions.value = data.items.length > 0 && page * data.pageSize < data.total
     } catch {
-      listError.value = true
+      if (!signal.aborted && !staleAuth()) listError.value = true
     } finally {
       loadingList.value = false
     }
@@ -102,7 +116,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     pending.value = true
     try {
       await agentApi.remove(token, id, signal)
-      if (signal.aborted) return
+      if (signal.aborted || staleAuth()) return
       if (id === current.value?.id || id === retrySession.value) {
         reset()
         draft.value = empty()
@@ -111,6 +125,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
       sessions.value = sessions.value.filter((s) => s.id !== id)
       await list()
     } catch (error) {
+      if (staleAuth()) return
       warning.value = explain(error)
     } finally {
       pending.value = false
@@ -134,11 +149,11 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
         id,
         after,
         (event) => {
-          if (
-            controller.signal.aborted ||
-            event.runId !== id ||
-            event.seq <= (detail.traceEvents[detail.traceEvents.length - 1]?.seq ?? 0)
-          )
+          if (controller.signal.aborted || staleAuth()) {
+            controller.abort()
+            return
+          }
+          if (event.runId !== id || event.seq <= (detail.traceEvents[detail.traceEvents.length - 1]?.seq ?? 0))
             return
           detail.traceEvents.push(event)
           if (event.type === 'approval_required') detail.run.status = 'WAITING_APPROVAL'
@@ -153,7 +168,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
         controller.signal,
       )
     } catch (error) {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || staleAuth()) return
       if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
         reset()
         draft.value = empty()
@@ -170,13 +185,13 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     historyErrors.value.delete(id)
     try {
       const data = await agentApi.run(token, id, scope)
-      if (scope.aborted) return
+      if (scope.aborted || staleAuth()) return
       if (data.run.sessionId !== current.value?.id || data.run.id !== id) throw new ApiError(500)
       runs.value[id] = data
       if (live(data.run)) void subscribe(id)
       else if (stream && !active.value) stream.abort()
     } catch (error) {
-      if (scope.aborted) return
+      if (scope.aborted || staleAuth()) return
       if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
         reset()
         draft.value = empty()
@@ -197,7 +212,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     const scope = sessionScope.signal
     try {
       const data = await agentApi.session(token, id, append ? (older.value ?? undefined) : undefined, scope)
-      if (scope.aborted) return
+      if (scope.aborted || staleAuth()) return
       if (data.session.id !== id) throw new ApiError(500)
       current.value = data.session
       older.value = data.nextBeforeMessageId
@@ -211,14 +226,14 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
       // 限制回放并发数，不为整页历史同时发起几十个查询。
       const history = missing.filter((run) => !live(run))
       async function replay() {
-        while (history.length && !scope.aborted) {
+        while (history.length && !scope.aborted && !staleAuth()) {
           const run = history.shift()
           if (run) await loadRun(run.id)
         }
       }
       if (history.length) void Promise.all([replay(), replay(), replay()])
     } catch (error) {
-      if (scope.aborted) return
+      if (scope.aborted || staleAuth()) return
       if (!append) retrySession.value = id
       warning.value =
         error instanceof ApiError && error.status === 403 ? explain(error) : '会话记录加载失败，请重试。'
@@ -232,7 +247,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     loading.value = true
     await list()
     loading.value = false
-    if (!signal.aborted && sessions.value[0]) await select(sessions.value[0].id)
+    if (!signal.aborted && !staleAuth() && sessions.value[0]) await select(sessions.value[0].id)
   }
   async function send() {
     if (!ready.value) return
@@ -248,7 +263,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
           { title: Array.from(content).slice(0, 20).join(''), contextRefs },
           signal,
         ))
-      if (signal.aborted) return
+      if (signal.aborted || staleAuth()) return
       current.value = session
       const { runId, userMessageId, sessionId } = await agentApi.start(
         token,
@@ -256,7 +271,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
         { content, contextRefs },
         signal,
       )
-      if (signal.aborted) return
+      if (signal.aborted || staleAuth()) return
       if (sessionId !== session.id) throw new ApiError(500)
       const createdAt = new Date().toISOString()
       messages.value = [
@@ -276,6 +291,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
       ]
       void subscribe(runId)
     } catch (error) {
+      if (staleAuth()) return
       warning.value = explain(error)
       if (error instanceof ApiError && error.code === 'AGENT_RUN_ACTIVE')
         retrySession.value = current.value?.id
@@ -284,6 +300,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     }
   }
   async function sync() {
+    if (staleAuth()) return
     const id = active.value?.run.id
     if (!id || loading.value) return
     loading.value = true
@@ -302,7 +319,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     stopping.value = true
     try {
       const result = await agentApi.cancel(token, run.id, signal)
-      if (signal.aborted || !live(run)) return
+      if (signal.aborted || staleAuth() || !live(run)) return
       if (result.id !== run.id || result.sessionId !== run.sessionId) throw new ApiError(500)
       if (result.status === 'CANCELLED') {
         stream?.abort()
@@ -311,7 +328,7 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
         warning.value = '已停止生成'
       } else await sync()
     } catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && !staleAuth()) {
         // A failed cancel request has an unknown outcome: the server may have
         // accepted it before the response was lost. Reconcile before leaving
         // the run in the local active state.
@@ -342,12 +359,12 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     warning.value = ''
     try {
       const decision = await agentApi.decide(token, id, approve, signal)
-      if (signal.aborted) return
+      if (signal.aborted || staleAuth()) return
       if (decision.approvalId !== id || decision.toolCallId !== approval.payload.toolCallId)
         throw new ApiError(500)
       if (detail.run.status === 'WAITING_APPROVAL') await sync()
     } catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && !staleAuth()) {
         await sync()
         if (signal.aborted || warning.value) return
         const latest = runs.value[detail.run.id]

@@ -110,6 +110,47 @@ describe('Agent SSE client', () => {
     expect(events).toEqual([started(), finished()])
   })
 
+  it('reconnects from the last contiguous seq when a frame gap appears', async () => {
+    vi.useFakeTimers()
+    const urls: string[] = []
+    const status: AgentTraceEvent = {
+      runId: 21,
+      seq: 2,
+      createdAt: '2026-12-29T10:00:01+08:00',
+      type: 'status',
+      payload: { status: 'RUNNING', message: '继续处理' },
+    }
+    let attempt = 0
+    source.mockImplementation(async (url, init) => {
+      urls.push(String(url))
+      await init.onopen?.(response())
+      attempt += 1
+      if (attempt === 1) {
+        init.onmessage?.({ event: started().type, data: JSON.stringify(started()), id: '1', retry: undefined })
+        init.onmessage?.({ event: finished(3).type, data: JSON.stringify(finished(3)), id: '3', retry: undefined })
+        return
+      }
+      init.onmessage?.({ event: status.type, data: JSON.stringify(status), id: '2', retry: undefined })
+      init.onmessage?.({ event: finished(3).type, data: JSON.stringify(finished(3)), id: '3', retry: undefined })
+    })
+    const events: AgentTraceEvent[] = []
+    const pending = streamAgent('jwt-token', 21, 0, (event) => events.push(event), new AbortController().signal)
+
+    await Promise.resolve()
+    expect(events).toEqual([started()])
+    expect(urls).toEqual(['/api/agent/runs/21/stream?afterSeq=0'])
+    await vi.advanceTimersByTimeAsync(999)
+    expect(urls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+
+    expect(urls).toEqual([
+      '/api/agent/runs/21/stream?afterSeq=0',
+      '/api/agent/runs/21/stream?afterSeq=1',
+    ])
+    expect(events).toEqual([started(), status, finished(3)])
+  })
+
   it('uses bounded exponential delays for transport failures', async () => {
     vi.useFakeTimers()
     let attempt = 0

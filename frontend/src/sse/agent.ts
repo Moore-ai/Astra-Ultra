@@ -150,12 +150,18 @@ export async function streamAgent(
           opened = true
         },
         onmessage(message) {
-          if (signal.aborted || finished) return
+          if (signal.aborted || controller.signal.aborted || finished) return
           // fetch-event-source can surface an SSE comment/heartbeat as an empty
           // message. It is not an Agent frame and must not terminate the stream.
           if (!message.event && !message.data) return
           const event = parseAgentEvent(message, runId)
           if (event.seq <= lastSeq) return
+          // Only advance after a contiguous frame. Reconnect from the last
+          // accepted cursor so a dropped approval/tool event cannot be skipped.
+          if (event.seq > lastSeq + 1) {
+            controller.abort()
+            return
+          }
 
           lastSeq = event.seq
           retryCount = 0
