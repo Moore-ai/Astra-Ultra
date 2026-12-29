@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { isCalendarDate } from '../utils/calendarDate'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ApiError } from '../api/client'
 import type { components } from '../api/generated'
 import { deletePersonalTodo, upsertPersonalTodo } from '../api/todo'
@@ -31,11 +32,16 @@ watch(
 )
 const dialogTask = ref<Task>()
 const dialog = ref<HTMLDialogElement>()
+const returnFocus = ref<HTMLElement>()
 const notice = ref('')
 watch(
   dialogTask,
-  (task) => {
-    if (task) dialog.value?.showModal?.()
+  async (task) => {
+    if (!task) return
+    await nextTick()
+    dialog.value?.showModal?.()
+    await nextTick()
+    dialog.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
   },
   { flush: 'post' },
 )
@@ -87,6 +93,8 @@ function taskSources(task: Task): SourceMessageRef[] {
 
 function openTodo(task: Task) {
   if (!canEditTodo(task) || removingTaskId.value !== undefined) return
+  const active = document.activeElement
+  returnFocus.value = active instanceof HTMLElement ? active : undefined
   notice.value = ''
   const current = task.personalTodo
   dialogTask.value = task
@@ -98,8 +106,16 @@ function openTodo(task: Task) {
 
 function closeDialog() {
   if (submitting.value) return
+  dialog.value?.close?.()
   dialogTask.value = undefined
   dialogError.value = ''
+  restoreFocus()
+}
+
+function restoreFocus() {
+  const target = returnFocus.value
+  returnFocus.value = undefined
+  if (target?.isConnected) target.focus()
 }
 
 function forbiddenTodoMessage(error: unknown): string {
@@ -122,6 +138,10 @@ async function saveTodo() {
     dialogError.value = '待办事项不能超过 80 字'
     return
   }
+  if (dueDate.value && !isCalendarDate(dueDate.value)) {
+    dialogError.value = '请输入有效的期限日期'
+    return
+  }
 
   submitting.value = true
   dialogError.value = ''
@@ -132,7 +152,9 @@ async function saveTodo() {
     })
     notice.value = '已保存个人待办'
     emit('changed')
+    dialog.value?.close?.()
     dialogTask.value = undefined
+    restoreFocus()
   } catch (error) {
     dialogError.value = forbiddenTodoMessage(error)
   } finally {
@@ -149,7 +171,9 @@ async function removeTodo() {
     await deletePersonalTodo(auth.token, task.id)
     notice.value = '已移除个人待办'
     emit('changed')
+    dialog.value?.close?.()
     dialogTask.value = undefined
+    restoreFocus()
   } catch (error) {
     dialogError.value = forbiddenTodoMessage(error).replace('保存失败', '移除失败')
   } finally {
@@ -159,6 +183,8 @@ async function removeTodo() {
 
 async function removeExistingTodo(task: Task) {
   if (!canEditTodo(task) || !task.personalTodo || removingTaskId.value !== undefined) return
+  const active = document.activeElement
+  returnFocus.value = active instanceof HTMLElement ? active : undefined
   removingTaskId.value = task.id
   try {
     await deletePersonalTodo(auth.token, task.id)

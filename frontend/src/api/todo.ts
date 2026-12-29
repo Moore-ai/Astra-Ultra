@@ -1,3 +1,4 @@
+import { isCalendarDate } from '../utils/calendarDate'
 import type { components } from './generated'
 import { authHeaders, isRecord, request } from './client'
 
@@ -25,7 +26,7 @@ export function isPersonalTodo(value: unknown): value is PersonalTodo {
     isPositiveInteger(value.userId) &&
     isPositiveInteger(value.taskId) &&
     isString(value.text) &&
-    (value.dueDate === undefined || value.dueDate === null || isString(value.dueDate)) &&
+    (value.dueDate === undefined || value.dueDate === null || isCalendarDate(value.dueDate)) &&
     isString(value.createdAt) &&
     isString(value.updatedAt)
   )

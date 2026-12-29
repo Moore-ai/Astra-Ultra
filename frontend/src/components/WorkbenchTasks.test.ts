@@ -71,6 +71,7 @@ function mountTasks(tasks: Schemas['Task'][] = [task, completed]) {
   auth.token = 'jwt-token'
   auth.user = user
   return mount(WorkbenchTasks, {
+    attachTo: document.body,
     props: { tasks, sources: [source] },
     global: { plugins: [pinia] },
   })
@@ -144,6 +145,52 @@ describe('WorkbenchTasks', () => {
 
     expect(deletePersonalTodo).toHaveBeenCalledWith('jwt-token', 31)
     expect(wrapper.emitted('changed')).toHaveLength(2)
+  })
+
+  it('keeps an edit draft after a failed save and allows retry', async () => {
+    const wrapper = mountTasks([{ ...task, personalTodo: existingTodo }])
+    vi.mocked(upsertPersonalTodo).mockRejectedValueOnce(new Error('network'))
+
+    const edit = wrapper.get('[data-action="edit-todo"]')
+    const editElement = edit.element as HTMLButtonElement
+    editElement.focus()
+    await edit.trigger('click')
+    await wrapper.get('[role="dialog"] textarea').setValue('改后的待办事项')
+    await wrapper.get('[role="dialog"] input[type="date"]').setValue('2026-12-30')
+    await wrapper.get('[role="dialog"] button[data-action="save-todo"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('保存失败')
+    expect(wrapper.get('[role="dialog"] textarea').element).toHaveProperty('value', '改后的待办事项')
+    expect(wrapper.get('[role="dialog"] input[type="date"]').element).toHaveProperty('value', '2026-12-30')
+    expect(wrapper.get('[role="dialog"] textarea').element).toBe(document.activeElement)
+
+    await wrapper.get('[role="dialog"] button[data-action="save-todo"]').trigger('click')
+    await flushPromises()
+    expect(upsertPersonalTodo).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(editElement)
+  })
+
+  it('rejects an impossible deadline before calling the API and restores edit values after cancel', async () => {
+    const wrapper = mountTasks([{ ...task, personalTodo: existingTodo }])
+    const edit = wrapper.get('[data-action="edit-todo"]')
+    await edit.trigger('click')
+    const viewModel = wrapper.vm as unknown as { dueDate: string }
+    viewModel.dueDate = '2026-02-31'
+    await wrapper.get('[role="dialog"] button[data-action="save-todo"]').trigger('click')
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('有效的期限日期')
+    expect(upsertPersonalTodo).not.toHaveBeenCalled()
+    await wrapper.get('[role="dialog"] button.secondary').trigger('click')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+    await edit.trigger('click')
+    expect(wrapper.get('[role="dialog"] textarea').element).toHaveProperty('value', existingTodo.text)
+    expect(wrapper.get('[role="dialog"] input[type="date"]').element).toHaveProperty(
+      'value',
+      existingTodo.dueDate,
+    )
   })
 
   it('validates todo text before calling the API', async () => {

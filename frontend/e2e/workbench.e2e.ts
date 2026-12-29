@@ -53,6 +53,8 @@ for (const width of [1440, 1024]) {
     const errors: string[] = []
     page.on('pageerror', (e) => errors.push(e.message))
     let todo: S['PersonalTodo'] | null = null
+    const todoWrites: Array<{ text: string; dueDate: string | null }> = []
+    let deleteAttempts = 0
     const keys: string[] = []
     const question: S['Question'] = {
       id: 7,
@@ -150,12 +152,15 @@ for (const width of [1440, 1024]) {
         return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
       if (path === '/api/workbench/tasks/31/personal-todo') {
         if (req.method() === 'DELETE') {
+          deleteAttempts += 1
+          if (deleteAttempts === 1) return fail(503, 'INTERNAL_ERROR')
           todo = null
           return ok(null)
         }
         expect(req.method()).toBe('PUT')
         const body = req.postDataJSON()
-        expect(body.text).toBe('20 点前确认施工窗口')
+        todoWrites.push({ text: body.text, dueDate: body.dueDate })
+        if (todoWrites.length === 1) return fail(503, 'INTERNAL_ERROR')
         todo = {
           id: 51,
           userId: user.id,
@@ -252,12 +257,26 @@ for (const width of [1440, 1024]) {
     await expect(chat).toHaveCount(0)
     await expect(page.locator('select[aria-label="关联问题"]')).toHaveValue('7')
     await page.locator('[data-action="add-todo"]').click()
-    await page.locator('[role=dialog] textarea').fill('20 点前确认施工窗口')
+    const todoDialog = page.getByRole('dialog')
+    await todoDialog.locator('textarea').fill('20 点前确认施工窗口')
+    await todoDialog.locator('input[type="date"]').fill('2026-12-29')
+    await page.locator('[data-action="save-todo"]').click()
+    await expect(todoDialog).toContainText('保存失败，请稍后重试')
+    await expect(todoDialog.locator('textarea')).toHaveValue('20 点前确认施工窗口')
     await page.locator('[data-action="save-todo"]').click()
     await expect(page.locator('[data-action="edit-todo"]')).toBeVisible()
+    await expect(page.locator('.todo-due')).toContainText('期限 2026-12-29')
     await snap('todo')
     await page.locator('[data-action="edit-todo"]').click()
-    await page.getByRole('dialog').locator('[data-action="remove-todo"]').click()
+    await page.getByRole('dialog').locator('textarea').fill('21 点前确认施工窗口')
+    await page.getByRole('dialog').locator('input[type="date"]').fill('2026-12-30')
+    await page.getByRole('dialog').locator('[data-action="save-todo"]').click()
+    await expect(page.locator('.todo-copy')).toContainText('21 点前确认施工窗口')
+    await page.locator('[data-action="edit-todo"]').click()
+    const removeDialog = page.getByRole('dialog')
+    await removeDialog.locator('[data-action="remove-todo"]').click()
+    await expect(removeDialog.getByRole('alert')).toContainText('移除失败，请稍后重试')
+    await removeDialog.locator('[data-action="remove-todo"]').click()
     await expect(page.locator('[data-action="add-todo"]')).toBeVisible()
     const editor = page.locator('textarea').first()
     await editor.fill('可以按计划复测。')
@@ -276,6 +295,13 @@ for (const width of [1440, 1024]) {
     await page.goto('/work/event/12')
     await expect(page.getByText('无法查看该事项')).toBeVisible()
     await expect(page.getByText(item.title)).toHaveCount(0)
+    expect(todoWrites).toEqual([
+      // The first PUT fails, so the explicit retry must repeat the same values.
+      { text: '20 点前确认施工窗口', dueDate: '2026-12-29' },
+      { text: '20 点前确认施工窗口', dueDate: '2026-12-29' },
+      { text: '21 点前确认施工窗口', dueDate: '2026-12-30' },
+    ])
+    expect(deleteAttempts).toBe(2)
     expect(errors).toEqual([])
   })
 }

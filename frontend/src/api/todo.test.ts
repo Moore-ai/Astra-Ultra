@@ -69,4 +69,11 @@ describe('personal todo REST API', () => {
 
     await expect(upsertPersonalTodo('jwt-token', 31, { text: '事项' })).rejects.toMatchObject({ status: 500 })
   })
+
+  it('rejects a todo response with an impossible due date', async () => {
+    apiClient.defaults.adapter = async (config) =>
+      response(config, 200, ok({ ...todo, dueDate: '2026-02-31' }))
+
+    await expect(upsertPersonalTodo('jwt-token', 31, { text: '事项' })).rejects.toMatchObject({ status: 500 })
+  })
 })
