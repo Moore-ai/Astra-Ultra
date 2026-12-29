@@ -34,7 +34,7 @@ export interface ChatStreamHandle {
 }
 
 function isInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value)
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
 function isString(value: unknown): value is string {
@@ -59,13 +59,16 @@ function isConversationUpdatedPayload(value: unknown): value is ConversationUpda
 export function parseChatEvent(message: Pick<EventSourceMessage, 'event' | 'data'>): ChatEvent | undefined {
   if (!message.event || !message.data) return undefined
 
-  let payload: unknown
+  let frame: unknown
   try {
-    payload = JSON.parse(message.data) as unknown
+    frame = JSON.parse(message.data) as unknown
   } catch {
     return undefined
   }
 
+  // OpenAPI ChatEvent is the entire JSON data field, not its nested payload.
+  if (!isRecord(frame) || frame.type !== message.event) return undefined
+  const payload = frame.payload
   if (message.event === 'message.created' && isMessageCreatedPayload(payload)) {
     return { type: 'message.created', payload }
   }

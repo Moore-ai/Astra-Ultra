@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchEventSource } from '@microsoft/fetch-event-source'
-import { startChatStream } from './chat'
+import { parseChatEvent, startChatStream, type ChatEvent } from './chat'
 import { onUnauthorized } from '../api/client'
 
 vi.mock('@microsoft/fetch-event-source', () => ({ fetchEventSource: vi.fn() }))
@@ -29,7 +29,7 @@ describe('chat SSE client', () => {
       await options.onopen?.(response())
       options.onmessage?.({
         event: 'message.created',
-        data: JSON.stringify(payload),
+        data: JSON.stringify({ type: 'message.created', payload } satisfies ChatEvent),
         id: '',
         retry: undefined,
       })
@@ -44,6 +44,23 @@ describe('chat SSE client', () => {
     })
     expect(onEvent).toHaveBeenCalledWith({ type: 'message.created', payload })
     stream.close()
+  })
+
+  it('accepts a complete conversation update and rejects inconsistent or unwrapped data', () => {
+    const update = {
+      type: 'conversation.updated',
+      payload: { conversationId: 4, lastMessageAt: payload.sentAt },
+    } satisfies ChatEvent
+    expect(parseChatEvent({ event: update.type, data: JSON.stringify(update) })).toEqual(update)
+    for (const frame of [
+      payload,
+      { type: update.type, payload },
+      { type: 'message.created', payload: update.payload },
+      { type: 'message.created', payload: { ...payload, messageId: 0 } },
+      { type: 'message.created', payload: { ...payload, conversationId: Number.MAX_SAFE_INTEGER + 1 } },
+    ]) {
+      expect(parseChatEvent({ event: 'message.created', data: JSON.stringify(frame) })).toBeUndefined()
+    }
   })
 
   it('ignores malformed and unsupported frames without killing the stream', async () => {

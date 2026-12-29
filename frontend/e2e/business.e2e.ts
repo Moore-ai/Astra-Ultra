@@ -346,6 +346,44 @@ async function capture(page: Page, label: string) {
 }
 
 for (const width of [1440, 1024]) {
+  test(`formal chat SSE triggers incremental REST recovery before reconnect at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const api = await installBusinessApi(page)
+    const incoming = makeMessage(4, colleagueSummary, '新消息已通过增量接口送达。')
+    const frame = {
+      type: 'message.created',
+      payload: { conversationId: 4, messageId: 4, senderId: incoming.senderId, sentAt: incoming.sentAt },
+    } satisfies S['ChatEvent']
+    let requests = 0
+    const cursors: string[] = []
+    await page.route('**/api/chat/stream', async (route) => {
+      requests++
+      // A second connection cannot supply a fallback recovery signal.
+      if (requests > 1) return route.abort()
+      await route.fulfill({
+        contentType: 'text/event-stream',
+        body: ': connected\n\nevent: message.created\ndata: ' + JSON.stringify(frame) + '\n\n',
+      })
+    })
+    await page.route('**/api/conversations/4/messages**', async (route) => {
+      const after = new URL(route.request().url()).searchParams.get('afterId')
+      if (!after) return route.fallback()
+      cursors.push(after)
+      const data = { items: [incoming], hasMore: false, nextBeforeId: 4, nextAfterId: 4 } satisfies S['MessagePage']
+      return route.fulfill({ json: ok(data) })
+    })
+    await page.goto('/login')
+    await page.locator('#account').fill(currentUser.account)
+    await page.locator('#password').fill(syntheticPassword)
+    await page.locator('#password').press('Enter')
+    await expect(page).toHaveURL(/\/work$/)
+    await page.goto('/messages?cid=4')
+    await expect(page.getByText(incoming.content, { exact: true })).toHaveCount(1)
+    expect(cursors).toEqual(['3'])
+    expect(api.unexpected).toEqual([])
+    await capture(page, 'stream')
+  })
+
   test(`synthetic business flows at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     const pageErrors: string[] = []
