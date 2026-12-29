@@ -13,18 +13,22 @@ function isInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value)
 }
 
+function isPositiveInteger(value: unknown): value is number {
+  return isInteger(value) && value > 0
+}
+
 function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
 function isUserBrief(value: unknown): value is Schemas['UserBrief'] {
-  return isRecord(value) && isInteger(value.id) && isString(value.name)
+  return isRecord(value) && isPositiveInteger(value.id) && isString(value.name)
 }
 
 function isReplyTo(value: unknown): value is NonNullable<Message['replyTo']> {
   return (
     isRecord(value) &&
-    (value.messageId === undefined || isInteger(value.messageId)) &&
+    (value.messageId === undefined || isPositiveInteger(value.messageId)) &&
     (value.senderName === undefined || isString(value.senderName)) &&
     (value.contentPreview === undefined || isString(value.contentPreview))
   )
@@ -34,10 +38,10 @@ function isReplyTo(value: unknown): value is NonNullable<Message['replyTo']> {
 export function isMessage(value: unknown): value is Message {
   if (
     !isRecord(value) ||
-    !isInteger(value.id) ||
+    !isPositiveInteger(value.id) ||
     !isString(value.code) ||
-    !isInteger(value.conversationId) ||
-    !isInteger(value.senderId) ||
+    !isPositiveInteger(value.conversationId) ||
+    !isPositiveInteger(value.senderId) ||
     !isString(value.senderName) ||
     !isString(value.content) ||
     !isString(value.sentAt)
@@ -53,20 +57,28 @@ export function isMessage(value: unknown): value is Message {
   return validPosition && validReply && validMentions
 }
 
-function isMessagePage(value: unknown): value is MessagePage {
+function isMessagePage(value: unknown, conversationId?: number): value is MessagePage {
   if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(isMessage)) {
     return false
   }
   if (typeof value.hasMore !== 'boolean') return false
 
-  const validCursor = (cursor: unknown) => cursor === undefined || cursor === null || isInteger(cursor)
+  // The endpoint is scoped by conversation. Fail closed if a proxy or a
+  // malformed response mixes rows from another conversation; otherwise a
+  // cursor derived from the foreign row can make the next page skip data.
+  if (conversationId !== undefined && !value.items.every((item) => item.conversationId === conversationId)) {
+    return false
+  }
+
+  const validCursor = (cursor: unknown) =>
+    cursor === undefined || cursor === null || isPositiveInteger(cursor)
   return validCursor(value.nextBeforeId) && validCursor(value.nextAfterId)
 }
 
 function isConversationSummary(value: unknown): value is Schemas['ConversationSummary'] {
   if (
     !isRecord(value) ||
-    !isInteger(value.id) ||
+    !isPositiveInteger(value.id) ||
     !isString(value.code) ||
     (value.type !== 'DIRECT' && value.type !== 'GROUP') ||
     !isString(value.name) ||
@@ -85,9 +97,9 @@ function isConversationSummary(value: unknown): value is Schemas['ConversationSu
 function isMessageBrief(value: unknown): value is Schemas['MessageBrief'] {
   return (
     isRecord(value) &&
-    isInteger(value.id) &&
+    isPositiveInteger(value.id) &&
     isString(value.code) &&
-    isInteger(value.senderId) &&
+    isPositiveInteger(value.senderId) &&
     isString(value.senderName) &&
     isString(value.contentPreview) &&
     isString(value.sentAt)
@@ -95,7 +107,7 @@ function isMessageBrief(value: unknown): value is Schemas['MessageBrief'] {
 }
 
 function isMessageContext(value: unknown): value is MessageContext {
-  return (
+  if (
     isRecord(value) &&
     isConversationSummary(value.conversation) &&
     isMessage(value.anchor) &&
@@ -103,7 +115,15 @@ function isMessageContext(value: unknown): value is MessageContext {
     value.before.every(isMessage) &&
     Array.isArray(value.after) &&
     value.after.every(isMessage)
-  )
+  ) {
+    const conversationId = value.anchor.conversationId
+    return (
+      value.conversation.id === conversationId &&
+      value.before.every((message) => message.conversationId === conversationId) &&
+      value.after.every((message) => message.conversationId === conversationId)
+    )
+  }
+  return false
 }
 
 function getMessagesConfig(
@@ -128,7 +148,10 @@ export function listMessages(
   query?: ListMessagesQuery,
   signal?: AbortSignal,
 ): Promise<MessagePage> {
-  return request<MessagePage>(getMessagesConfig(token, conversationId, query, signal), isMessagePage)
+  return request<MessagePage>(
+    getMessagesConfig(token, conversationId, query, signal),
+    (value): value is MessagePage => isMessagePage(value, conversationId),
+  )
 }
 
 /** Fetches a visible anchor with bounded context for source-message定位. */

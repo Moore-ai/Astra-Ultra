@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { effectScope, ref } from 'vue'
 import { useHistory } from './useHistory'
-import { listMessages, type Message, type MessagePage } from '../api/history'
+import {
+  getMessageContext,
+  listMessages,
+  type Message,
+  type MessageContext,
+  type MessagePage,
+} from '../api/history'
 import { startChatStream } from '../sse/chat'
 import { ApiError } from '../api/client'
 
@@ -53,6 +59,22 @@ it('does not skip intervening messages when a send completes before a reconnect'
   expect(list.mock.calls.map((call) => call[2]?.afterId)).toEqual([undefined, 1, 3])
   expect(h.messages.value.map((m) => m.id)).toEqual([1, 2, 3, 4])
 })
+
+it('backfills every incremental page from the last contiguous cursor after SSE reconnect', async () => {
+  list
+    .mockResolvedValueOnce(page([1]))
+    .mockResolvedValueOnce(page([2, 3], true))
+    .mockResolvedValueOnce(page([4]))
+  const h = scope.run(() => useHistory(4, { token: 'test' }))!
+  await vi.waitFor(() => expect(h.loading.value).toBe(false))
+
+  h.append(row(4))
+  stream.mock.calls[0][1].onReconnect?.()
+  await vi.waitFor(() => expect(h.messages.value.map((m) => m.id)).toEqual([1, 2, 3, 4]))
+
+  expect(list.mock.calls.map((call) => call[2]?.afterId)).toEqual([undefined, 1, 3])
+})
+
 it('recovers the first notification in an empty room, and closes the stream on disposal', async () => {
   const updated = vi.fn()
   list.mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([9]))
@@ -86,4 +108,65 @@ it('discards late responses when the session switches and prevents non-advancing
   expect(h.messages.value).toEqual([row(5)])
   expect(list).toHaveBeenCalledTimes(3)
   expect(h.error.value).toContain('同步失败')
+})
+
+it('does not locate a cached message after the conversation source has switched', async () => {
+  const conversationId = ref(4)
+  list.mockResolvedValueOnce(page([1]))
+  const h = scope.run(() => useHistory(conversationId, { token: 'test', autoStart: false }))!
+  await h.load()
+
+  conversationId.value = 5
+
+  await expect(h.locate(1)).resolves.toBeUndefined()
+  expect(getMessageContext).not.toHaveBeenCalled()
+})
+
+it('drops a locate response when the token changes before the watcher runs', async () => {
+  const token = ref('old-token')
+  let resolveContext!: (value: { conversation: MessageContext['conversation']; anchor: Message; before: Message[]; after: Message[] }) => void
+  const context = {
+    conversation: {
+      id: 4,
+      code: 'C004',
+      type: 'GROUP',
+      name: '值班群',
+      memberCount: 2,
+      lastMessage: null,
+      hasMention: false,
+    },
+    anchor: row(2),
+    before: [],
+    after: [],
+  } satisfies MessageContext
+  list.mockResolvedValueOnce(page([1]))
+  vi.mocked(getMessageContext).mockReturnValueOnce(new Promise((resolve) => (resolveContext = resolve)))
+  const h = scope.run(() => useHistory(4, { token, autoStart: false }))!
+  await h.load()
+
+  const locating = h.locate(2)
+  token.value = 'new-token'
+  resolveContext(context)
+
+  await locating
+  expect(h.messages.value.map((message) => message.id)).not.toContain(2)
+})
+
+it('keeps loading older pages when the server repeats its before cursor', async () => {
+  list
+    .mockResolvedValueOnce({ items: [row(10)], hasMore: true, nextBeforeId: 9, nextAfterId: 10 })
+    .mockResolvedValueOnce({ items: [row(8), row(9)], hasMore: true, nextBeforeId: 9, nextAfterId: null })
+    .mockResolvedValueOnce({ items: [row(7)], hasMore: false, nextBeforeId: null, nextAfterId: null })
+  const h = scope.run(() => useHistory(4, { token: 'test', autoStart: false }))!
+  await h.load()
+  await h.loadOlder()
+
+  expect(h.hasOlder.value).toBe(true)
+  await h.loadOlder()
+  expect(list.mock.calls.map((call) => call[2])).toEqual([
+    { limit: 30 },
+    { beforeId: 9, limit: 30 },
+    { beforeId: 8, limit: 30 },
+  ])
+  expect(h.messages.value.map((message) => message.id)).toEqual([7, 8, 9, 10])
 })

@@ -21,6 +21,7 @@ const highlighted = ref<number>()
 let highlightTimer: ReturnType<typeof setTimeout> | undefined
 let preserveScroll = false
 let renderedOnce = false
+let locateSequence = 0
 
 const history = reactive(
   useHistory(toRef(props, 'conversationId'), {
@@ -52,7 +53,9 @@ function preview(message: Message): string {
 }
 
 async function locate(messageId: number) {
+  const sequence = ++locateSequence
   const message = await history.locate(messageId)
+  if (sequence !== locateSequence) return
   if (!message) return
   await nextTick()
   const target = scrollBox.value?.querySelector(`#message-${message.id}`)
@@ -115,6 +118,9 @@ watch(
   () => props.conversationId,
   () => {
     renderedOnce = false
+    locateSequence += 1
+    highlighted.value = undefined
+    if (highlightTimer !== undefined) clearTimeout(highlightTimer)
   },
 )
 
@@ -128,7 +134,10 @@ watch(
   },
   { immediate: true, flush: 'post' },
 )
-onBeforeUnmount(() => clearTimeout(highlightTimer))
+onBeforeUnmount(() => {
+  locateSequence += 1
+  if (highlightTimer !== undefined) clearTimeout(highlightTimer)
+})
 defineExpose({ append })
 </script>
 

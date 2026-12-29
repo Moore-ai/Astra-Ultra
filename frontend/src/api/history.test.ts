@@ -105,4 +105,31 @@ describe('message history API', () => {
 
     await expect(listMessages('jwt-token', 4)).rejects.toThrow('invalid response')
   })
+
+  it('rejects a page containing messages from another conversation', async () => {
+    const foreignPage = {
+      ...page,
+      items: [{ ...message, conversationId: 99 }],
+    }
+    request.mockImplementation(async (_value: AxiosRequestConfig, guard: (data: unknown) => boolean) => {
+      expect(guard(foreignPage)).toBe(false)
+      throw new Error('invalid conversation page')
+    })
+
+    await expect(listMessages('jwt-token', 4)).rejects.toThrow('invalid conversation page')
+  })
+
+  it('rejects a context whose anchor or surrounding rows cross conversation boundaries', async () => {
+    const foreignContext = {
+      ...context,
+      conversation: { ...context.conversation, id: 99 },
+      before: [{ ...message, conversationId: 99 }],
+    }
+    request.mockImplementation(async (_value: AxiosRequestConfig, guard: (data: unknown) => boolean) => {
+      expect(guard(foreignContext)).toBe(false)
+      throw new Error('invalid message context')
+    })
+
+    await expect(getMessageContext('jwt-token', 803)).rejects.toThrow('invalid message context')
+  })
 })

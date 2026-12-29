@@ -63,6 +63,13 @@ function largestId(rows: Message[]): number | undefined {
   }, undefined)
 }
 
+function smallestId(rows: Message[]): number | undefined {
+  return rows.reduce<number | undefined>((smallest, row) => {
+    if (smallest === undefined || row.id < smallest) return row.id
+    return smallest
+  }, undefined)
+}
+
 /**
  * Cursor-based message history with a notification-only chat SSE subscription.
  * Only contiguous REST pages advance the cursor. A locally appended send or
@@ -82,7 +89,11 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
   let beforeCursor: number | null = null
   let afterCursor = 0
   let activeGeneration = 0
+  let requestEpoch = 0
   let requestController: AbortController | undefined
+  let olderController: AbortController | undefined
+  let newerController: AbortController | undefined
+  let locateController: AbortController | undefined
   let stream: ChatStreamHandle | undefined
   let initialized = false
   let pendingRecovery = false
@@ -96,8 +107,35 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
     return readSource(options.token)
   }
 
-  function isCurrent(generation: number, signal?: AbortSignal): boolean {
-    return generation === activeGeneration && !signal?.aborted
+  function isCurrent(
+    generation: number,
+    epoch: number,
+    currentId: number,
+    currentToken: string,
+    signal?: AbortSignal,
+  ): boolean {
+    return (
+      generation === activeGeneration &&
+      epoch === requestEpoch &&
+      id() === currentId &&
+      token() === currentToken &&
+      !signal?.aborted
+    )
+  }
+
+  function isCurrentSession(generation: number, currentId: number, currentToken: string): boolean {
+    return generation === activeGeneration && id() === currentId && token() === currentToken
+  }
+
+  function abortRequests() {
+    requestController?.abort()
+    olderController?.abort()
+    newerController?.abort()
+    locateController?.abort()
+    requestController = undefined
+    olderController = undefined
+    newerController = undefined
+    locateController = undefined
   }
 
   function notifyUpdated(conversationIdForEvent?: number) {
@@ -140,15 +178,23 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
   async function loadInitial(): Promise<void> {
     const currentId = id()
     if (!validConversationId(currentId)) return
-    requestController?.abort()
+    const currentToken = token()
+    if (!currentToken) return
+    requestEpoch += 1
+    abortRequests()
+    newerQueued = false
+    loadingOlder.value = false
+    loadingNewer.value = false
     requestController = new AbortController()
     const { signal } = requestController
     const generation = activeGeneration
+    const epoch = requestEpoch
     loading.value = true
     error.value = ''
     try {
-      const page = await listMessages(token(), currentId, { limit: pageSize }, signal)
-      if (!isCurrent(generation, signal)) return
+      const page = await listMessages(currentToken, currentId, { limit: pageSize }, signal)
+      if (!isCurrent(generation, epoch, currentId, currentToken, signal)) return
+      if (page.items.some((item) => item.conversationId !== currentId)) throw new Error('Unexpected conversation')
       merge(page.items)
       afterCursor = largestId(page.items.filter((row) => row.conversationId === currentId)) ?? 0
       beforeCursor = page.nextBeforeId ?? messages.value[0]?.id ?? null
@@ -160,9 +206,11 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
         void loadNewer()
       }
     } catch (reason) {
-      if (isCurrent(generation, signal)) failPage(reason, '消息加载失败，请稍后重试。')
+      if (isCurrent(generation, epoch, currentId, currentToken, signal)) {
+        failPage(reason, '消息加载失败，请稍后重试。')
+      }
     } finally {
-      if (isCurrent(generation, signal)) loading.value = false
+      if (isCurrent(generation, epoch, currentId, currentToken, signal)) loading.value = false
     }
   }
 
@@ -176,20 +224,38 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
     }
 
     const generation = activeGeneration
+    const currentToken = token()
+    const epoch = requestEpoch
     const controller = new AbortController()
+    olderController?.abort()
+    olderController = controller
     loadingOlder.value = true
     try {
       const query: ListMessagesQuery = { beforeId: cursor, limit: pageSize }
-      const page = await listMessages(token(), currentId, query, controller.signal)
-      if (!isCurrent(generation, controller.signal)) return
+      const page = await listMessages(currentToken, currentId, query, controller.signal)
+      if (!isCurrent(generation, epoch, currentId, currentToken, controller.signal)) return
+      if (page.items.some((item) => item.conversationId !== currentId)) {
+        throw new Error('Unexpected conversation')
+      }
       merge(page.items)
-      const next = page.nextBeforeId ?? page.items[0]?.id ?? null
+      const first = smallestId(page.items)
+      // A stale/repeated nextBeforeId must not close the older-page affordance
+      // when the response itself contains rows before the current cursor.
+      const reported = page.nextBeforeId ?? null
+      const next =
+        (reported !== null && reported < cursor ? reported : undefined) ??
+        (first !== undefined && first < cursor ? first : undefined) ??
+        null
+      if (page.hasMore && next === null) throw new Error('Non-advancing older cursor')
       beforeCursor = next
-      hasOlder.value = page.hasMore && next !== null && next !== cursor
+      hasOlder.value = page.hasMore && next !== null
     } catch (reason) {
-      if (isCurrent(generation, controller.signal)) failPage(reason, '更早消息加载失败，请重试。')
+      if (isCurrent(generation, epoch, currentId, currentToken, controller.signal)) {
+        failPage(reason, '更早消息加载失败，请重试。')
+      }
     } finally {
-      if (isCurrent(generation, controller.signal)) loadingOlder.value = false
+      if (olderController === controller) olderController = undefined
+      if (isCurrent(generation, epoch, currentId, currentToken, controller.signal)) loadingOlder.value = false
     }
   }
 
@@ -206,7 +272,11 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
     }
 
     const generation = activeGeneration
+    const currentToken = token()
+    const epoch = requestEpoch
     const controller = new AbortController()
+    newerController?.abort()
+    newerController = controller
     loadingNewer.value = true
     try {
       let cursor = afterCursor
@@ -214,12 +284,18 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
       let more = true
       while (more) {
         const query: ListMessagesQuery = { afterId: cursor, limit: pageSize }
-        const page = await listMessages(token(), currentId, query, controller.signal)
-        if (!isCurrent(generation, controller.signal)) return
-        if (page.items.some((item) => item.conversationId !== currentId))
-          throw new Error('Unexpected conversation')
+        const page = await listMessages(currentToken, currentId, query, controller.signal)
+        if (!isCurrent(generation, epoch, currentId, currentToken, controller.signal)) return
+        if (page.items.some((item) => item.conversationId !== currentId)) throw new Error('Unexpected conversation')
         merge(page.items)
-        const next = page.nextAfterId ?? largestId(page.items) ?? cursor
+        const last = largestId(page.items)
+        const reported = page.nextAfterId ?? null
+        // Prefer the server cursor when it advances, but never let a stale
+        // cursor move backwards while rows in this page are still unseen.
+        const next =
+          (reported !== null && reported > cursor ? reported : undefined) ??
+          (last !== undefined && last > cursor ? last : undefined) ??
+          cursor
         const advanced = next > cursor
         if (page.hasMore && !advanced) throw new Error('Non-advancing message cursor')
         if (advanced) afterCursor = next
@@ -231,9 +307,12 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
       hasNewer.value = false
       error.value = ''
     } catch (reason) {
-      if (isCurrent(generation, controller.signal)) failPage(reason, '新消息同步失败，请稍后重试。')
+      if (isCurrent(generation, epoch, currentId, currentToken, controller.signal)) {
+        failPage(reason, '新消息同步失败，请稍后重试。')
+      }
     } finally {
-      if (isCurrent(generation, controller.signal)) {
+      if (newerController === controller) newerController = undefined
+      if (isCurrent(generation, epoch, currentId, currentToken, controller.signal)) {
         loadingNewer.value = false
         if (newerQueued) {
           newerQueued = false
@@ -244,16 +323,27 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
   }
 
   async function locate(messageId: number, query?: GetMessageContextQuery): Promise<Message | undefined> {
-    const known = messages.value.find((row) => row.id === messageId)
-    if (known) return known
     const currentId = id()
+    const cached = messages.value.find((row) => row.id === messageId)
+    if (cached) return cached.conversationId === currentId ? cached : undefined
     if (!validConversationId(currentId) || !Number.isSafeInteger(messageId) || messageId <= 0)
       return undefined
     const generation = activeGeneration
+    const currentToken = token()
+    const epoch = requestEpoch
+    locateController?.abort()
+    const controller = new AbortController()
+    locateController = controller
     try {
-      const context = await getMessageContext(token(), messageId, query ?? { before: 6, after: 6 })
+      const context = await getMessageContext(
+        currentToken,
+        messageId,
+        query ?? { before: 6, after: 6 },
+        controller.signal,
+      )
       if (
-        generation !== activeGeneration ||
+        !isCurrent(generation, epoch, currentId, currentToken, controller.signal) ||
+        (context.conversation?.id !== undefined && context.conversation.id !== currentId) ||
         context.anchor.conversationId !== currentId ||
         context.anchor.id !== messageId
       )
@@ -261,8 +351,12 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
       merge([...context.before, context.anchor, ...context.after])
       return context.anchor
     } catch {
-      if (generation === activeGeneration) error.value = '原消息当前不可查看。'
+      if (isCurrent(generation, epoch, currentId, currentToken, controller.signal)) {
+        error.value = '原消息当前不可查看。'
+      }
       return undefined
+    } finally {
+      if (locateController === controller) locateController = undefined
     }
   }
 
@@ -283,28 +377,35 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
     if (stream || !validConversationId(id())) return
     const currentToken = token()
     if (!currentToken) return
+    const currentId = id()
+    const generation = activeGeneration
     connected.value = true
     stream = startChatStream(currentToken, {
-      onForbidden: () => deny('stream'),
-      onEvent: handleEvent,
+      onForbidden: () => {
+        if (isCurrentSession(generation, currentId, currentToken)) deny('stream')
+      },
+      onEvent: (event) => {
+        if (isCurrentSession(generation, currentId, currentToken)) handleEvent(event)
+      },
       onDisconnected: () => {
-        connected.value = false
+        if (isCurrentSession(generation, currentId, currentToken)) connected.value = false
       },
       onReconnect: () => {
+        if (!isCurrentSession(generation, currentId, currentToken)) return
         connected.value = true
         notifyUpdated()
         void loadNewer()
       },
       onError: () => {
-        connected.value = false
+        if (isCurrentSession(generation, currentId, currentToken)) connected.value = false
       },
     })
   }
 
   function stop() {
     activeGeneration += 1
-    requestController?.abort()
-    requestController = undefined
+    requestEpoch += 1
+    abortRequests()
     stream?.close()
     stream = undefined
     connected.value = false
