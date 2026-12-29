@@ -1,0 +1,206 @@
+import { test, expect, type Page } from '@playwright/test'
+import type { components } from '../src/api/generated'
+type S = components['schemas']
+const user = {
+  id: 8,
+  name: '林晓宁',
+  account: 'T008',
+  role: 'OPS',
+  departmentId: 2,
+  departmentName: '云网运营部',
+  position: '运维人员',
+  status: 'ACTIVE',
+  sharedGroups: [],
+} satisfies S['UserProfile']
+const at = '2026-12-28T10:20:00+08:00'
+const session = { id: 9, title: '园区复测保障', createdAt: at, updatedAt: at } satisfies S['AgentSession']
+const run = { id: 12, sessionId: 9, status: 'RUNNING', startedAt: at } satisfies S['AgentRunSummary']
+const question = '请创建复测任务'
+const text = '已创建 **复测任务**。'
+const expiresAt = new Date(Date.now() + 300_000).toISOString()
+const trace = { runId: 12, createdAt: at }
+const events = [
+  { ...trace, seq: 1, type: 'run_started', payload: { runId: 12, sessionId: 9 } },
+  { ...trace, seq: 2, type: 'text_delta', payload: { delta: '准备创建' } },
+  {
+    ...trace,
+    seq: 3,
+    type: 'tool_call',
+    payload: { toolName: 'create_task', toolCallId: 31, readOnly: false, argumentsSummary: '晚间复测' },
+  },
+  {
+    ...trace,
+    seq: 4,
+    type: 'approval_required',
+    payload: {
+      approvalId: 81,
+      toolCallId: 31,
+      toolName: 'create_task',
+      summary: '今晚 20 点复测专线',
+      expiresAt,
+    },
+  },
+  {
+    ...trace,
+    seq: 5,
+    type: 'approval_decided',
+    payload: { approvalId: 81, decision: 'APPROVED', toolStatus: 'APPROVED' },
+  },
+  {
+    ...trace,
+    seq: 6,
+    type: 'tool_result',
+    payload: {
+      toolName: 'create_task',
+      toolCallId: 31,
+      status: 'SUCCEEDED',
+      resultSummary: '创建成功',
+      refs: [{ type: 'TASK', id: 31, eventId: 11, code: 'T-031' }],
+    },
+  },
+  { ...trace, seq: 7, type: 'text', payload: { text, messageId: 102 } },
+  { ...trace, seq: 8, type: 'run_finished', payload: { status: 'SUCCEEDED', messageId: 102 } },
+] satisfies S['AgentTraceEvent'][]
+
+async function setup(page: Page) {
+  await page.addInitScript(() => sessionStorage.setItem('astra.session.token', 'synthetic'))
+  const errors: string[] = []
+  const cursors: number[] = []
+  const writes: string[] = []
+  let created = false
+  let complete = false
+  let deleted = false
+  page.on('pageerror', (err) => errors.push(err.message))
+  await page.route('**/api/**', async (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    const p = url.pathname.slice(4)
+    const method = req.method()
+    expect(req.headers().authorization).toBe('Bearer synthetic')
+    const ok = (data: unknown) =>
+      route.fulfill({ json: { code: 'OK', message: '成功', data, requestId: 'synthetic' } })
+    if (p === '/auth/me') return ok(user)
+    if (p === '/workbench/events')
+      return ok({
+        page: 1,
+        pageSize: 6,
+        total: 0,
+        counts: { mine: 0, other: 0, all: 0, pending: 0 },
+        items: [],
+      })
+    if (p === '/agent/sessions' && method === 'GET') {
+      const items = created && !deleted ? [session] : []
+      return ok({ items, total: items.length, page: 1, pageSize: 20 })
+    }
+    if (method !== 'GET') writes.push(p)
+    if (p === '/agent/sessions' && method === 'POST') return ok(session)
+    if (p === '/agent/sessions/9/runs' && method === 'POST') {
+      expect(req.postDataJSON()).toEqual({ content: question, contextRefs: [] })
+      created = true
+      return ok({ runId: 12, sessionId: 9, userMessageId: 101 })
+    }
+    if (p === '/agent/sessions/9' && method === 'DELETE') {
+      deleted = true
+      return ok(null)
+    }
+    const state = {
+      ...run,
+      status: complete ? 'SUCCEEDED' : 'WAITING_APPROVAL',
+    } satisfies S['AgentRunSummary']
+    if (p === '/agent/sessions/9')
+      return ok({
+        session,
+        nextBeforeMessageId: null,
+        messages: [{ id: 101, runId: 12, sessionId: 9, role: 'USER', content: question, createdAt: at }],
+        runs: [state],
+      } satisfies S['AgentSessionDetail'])
+    if (p === '/agent/runs/12')
+      return ok({
+        run: state,
+        traceEvents: events.slice(0, complete ? 8 : 4),
+        toolCalls: [],
+      } satisfies S['AgentRunDetail'])
+    if (p === '/agent/runs/12/stream') {
+      const after = Number(url.searchParams.get('afterSeq'))
+      cursors.push(after)
+      const chunk = after === 0 ? events.slice(0, 2) : after === 2 ? events.slice(1, 4) : []
+      const body = chunk
+        .map((e) => 'id: ' + e.seq + '\nevent: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n')
+        .join('')
+      return route.fulfill({ contentType: 'text/event-stream', body: body || ': heartbeat\n\n' })
+    }
+    if (p === '/agent/approvals/81/confirm' && method === 'POST') {
+      complete = true
+      return ok({
+        approvalId: 81,
+        toolCallId: 31,
+        decision: 'APPROVED',
+        toolStatus: 'APPROVED',
+        decidedAt: at,
+        expiresAt,
+      } satisfies S['ApprovalResult'])
+    }
+    errors.push(method + ' ' + p)
+    return route.abort()
+  })
+  return { errors, cursors, writes }
+}
+for (const width of [1440, 1024]) {
+  test('synthetic Agent replay, approval, recovery and history at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const { errors, cursors, writes } = await setup(page)
+    const snap = async (name: string) => {
+      const dir = process.env.ASTRA_EVIDENCE_DIR
+      if (dir)
+        await page.screenshot({
+          path: dir + '/agent-' + name + '-' + width + 'x900.png',
+          animations: 'disabled',
+        })
+    }
+    await page.goto('/work')
+    const open = page.getByRole('button', { name: 'AI 助手', exact: true })
+    await open.click()
+    const modal = page.getByRole('dialog', { name: 'AI 助手' })
+    const editor = modal.getByLabel('向 AI 助手提问')
+    await expect(editor).toBeEnabled()
+    await editor.fill('问'.repeat(501))
+    await expect(modal.getByText('内容过长，请精简到 500 字以内')).toBeVisible()
+    await expect(modal.getByRole('button', { name: '发送' })).toBeDisabled()
+    await editor.fill(question)
+    await editor.press('Enter')
+    const confirm = modal.getByRole('button', { name: '确认执行' })
+    await expect(confirm).toBeEnabled()
+    await expect(modal.locator('.answer-body')).toHaveText('准备创建')
+    expect(cursors.slice(0, 2)).toEqual([0, 2])
+    await expect(modal.getByRole('button', { name: /新建对话/ })).toBeDisabled()
+    await expect(editor).toBeDisabled()
+    await snap('approval')
+    await modal.getByRole('button', { name: '关闭 AI 助手' }).click()
+    await open.click()
+    await expect(confirm).toBeEnabled()
+    await expect.poll(() => cursors).toContain(4)
+    expect(writes).toEqual(['/agent/sessions', '/agent/sessions/9/runs'])
+    await confirm.click()
+    await expect(modal.locator('.answer-body strong')).toHaveText('复测任务')
+    await expect(editor).toBeEnabled()
+    await expect(modal.getByText(question, { exact: true })).toHaveCount(1)
+    await snap('success')
+    await modal.getByRole('button', { name: '历史会话' }).click()
+    await expect(modal.getByLabel('搜索对话标题')).toBeVisible()
+    await snap('history')
+    await modal.getByLabel('删除会话 ' + session.title).click()
+    await page.getByRole('dialog', { name: '删除会话' }).getByRole('button', { name: '取消' }).click()
+    expect(writes).toHaveLength(3)
+    await modal.getByLabel('删除会话 ' + session.title).click()
+    await page.getByRole('dialog', { name: '删除会话' }).getByRole('button', { name: '删除' }).click()
+    await expect(modal.getByText('还没有对话记录')).toBeVisible()
+    await expect(modal.getByText(question, { exact: true })).toHaveCount(0)
+    expect(writes).toEqual([
+      '/agent/sessions',
+      '/agent/sessions/9/runs',
+      '/agent/approvals/81/confirm',
+      '/agent/sessions/9',
+    ])
+    expect(errors).toEqual([])
+  })
+}

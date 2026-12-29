@@ -62,7 +62,7 @@ onBeforeUnmount(() => {
     @click="onDialogClick"
   >
     <section class="dialog-card" @click.stop>
-      <ConversationRoom :id="props.id" :back-query="props.backQuery" :anchor-id="props.anchorId" />
+      <ConversationRoom embedded :id="props.id" :back-query="props.backQuery" :anchor-id="props.anchorId" />
       <footer>
         <button ref="closeButton" class="secondary" aria-label="关闭会话窗" @click="close">关闭</button>
       </footer>

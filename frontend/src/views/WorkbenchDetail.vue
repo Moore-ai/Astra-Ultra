@@ -11,10 +11,12 @@ import WorkbenchReply from '../components/WorkbenchReply.vue'
 import WorkbenchTasks from '../components/WorkbenchTasks.vue'
 import SourceMessageModal from '../components/SourceMessageModal.vue'
 import SourceChat from '../components/SourceChat.vue'
+import { useAgentEntry } from '../composables/agentEntry'
 
 type S = components['schemas']
 const route = useRoute()
 const router = useRouter()
+const { analyze } = useAgentEntry()
 const auth = useAuth()
 const detail = shallowRef<S['WorkbenchDetail']>()
 const unavailable = ref(false)
@@ -24,6 +26,11 @@ const expanded = ref<string[]>([])
 const sourceId = ref<number>()
 const chat = ref<{ id: number; anchorId: number }>()
 const replyPanel = ref<HTMLElement>()
+const root = ref<HTMLElement>()
+const targetTask = computed(() => {
+  const id = Number(route.query.task)
+  return detail.value?.tasks.find((task) => task.id === id)?.id
+})
 let request: AbortController | undefined
 const returnTo = computed(() => {
   const { filter, page, q, pageSize } = route.query
@@ -110,10 +117,34 @@ watch(
   () => load(),
   { immediate: true },
 )
+// Agent 在当前事件上创建对象后，原详情可能尚未包含新记录。
+watch(
+  () => [route.query.task, route.query.issue] as const,
+  ([task, issue]) => {
+    if (detail.value && !loading.value && ((task && !targetTask.value) || (issue && !selected.value)))
+      void load(true)
+  },
+)
+watch(
+  [targetTask, selected],
+  async ([task, question]) => {
+    if (
+      question &&
+      detail.value &&
+      detail.value.questions.indexOf(question) > 1 &&
+      !expanded.value.includes('questions')
+    )
+      expanded.value.push('questions')
+    if (!task) return
+    await nextTick()
+    root.value?.querySelector<HTMLElement>(`[data-task-id="${task}"]`)?.scrollIntoView?.({ block: 'center' })
+  },
+  { flush: 'post' },
+)
 onBeforeUnmount(() => request?.abort())
 </script>
 <template>
-  <div class="work-detail" :aria-busy="loading">
+  <div class="work-detail" ref="root" :aria-busy="loading">
     <header>
       <RouterLink :to="returnTo" class="back"><AppIcon name="arrow" />返回列表</RouterLink>
       <code v-if="detail">{{ detail.code }}</code>
@@ -133,6 +164,9 @@ onBeforeUnmount(() => request?.abort())
     <template v-if="detail">
       <div class="headline">
         <h1>{{ detail.title }}</h1>
+        <button v-if="detail.itemType === 'event'" class="agent-entry" @click="analyze(detail, selected)">
+          <AppIcon name="spark" />用 AI 助手分析
+        </button>
       </div>
       <section class="summary">
         <div class="line">
@@ -223,6 +257,7 @@ onBeforeUnmount(() => request?.abort())
           <WorkbenchTasks
             v-if="detail.itemType === 'event'"
             :event-code="detail.code"
+            :target-id="targetTask"
             :tasks="detail.tasks"
             :sources="detail.sources"
             @source="showSource"

@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { nextTick } from 'vue'
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import type { components } from '../api/generated'
+import AgentAnswer from './AgentAnswer.vue'
+
+type Schemas = components['schemas']
+
+function detail(
+  status: Schemas['AgentRunStatus'] = 'SUCCEEDED',
+  traceEvents: Schemas['AgentTraceEvent'][] = [],
+  toolCalls: Schemas['AgentToolCall'][] = [],
+): Schemas['AgentRunDetail'] {
+  return {
+    run: {
+      id: 11,
+      sessionId: 5,
+      status,
+      skillId: null,
+      startedAt: '2026-12-29T10:00:00+08:00',
+      endedAt: status === 'RUNNING' || status === 'WAITING_APPROVAL' ? null : '2026-12-29T10:00:06+08:00',
+      errorCode: null,
+      errorMessage: null,
+    },
+    traceEvents,
+    toolCalls,
+  }
+}
+
+function started(seq = 1): Schemas['AgentTraceEvent'] {
+  return {
+    runId: 11,
+    seq,
+    createdAt: '2026-12-29T10:00:00+08:00',
+    type: 'run_started',
+    payload: { runId: 11, sessionId: 5 },
+  }
+}
+
+function approvalDetail(expiresAt: string): Schemas['AgentRunDetail'] {
+  return detail(
+    'WAITING_APPROVAL',
+    [
+      started(),
+      {
+        runId: 11,
+        seq: 2,
+        createdAt: '2026-12-29T10:00:01+08:00',
+        type: 'approval_required',
+        payload: {
+          approvalId: 91,
+          toolCallId: 31,
+          toolName: 'create_task',
+          summary: '今晚 22:00 前核对复测结果',
+          expiresAt,
+        },
+      },
+    ],
+    [
+      {
+        id: 31,
+        toolName: 'create_task',
+        status: 'PENDING_APPROVAL',
+        readOnly: false,
+        argumentsSummary: '任务说明：核对复测结果；负责人：张涛',
+        resultSummary: '',
+        approvalId: 91,
+        expiresAt,
+        startedAt: null,
+        endedAt: null,
+      },
+    ],
+  )
+}
+
+describe('AgentAnswer', () => {
+  it('uses the complete text event over deltas and sanitizes Markdown', async () => {
+    const wrapper = mount(AgentAnswer, {
+      props: {
+        detail: detail('SUCCEEDED', [
+          started(),
+          {
+            runId: 11,
+            seq: 2,
+            createdAt: '2026-12-29T10:00:01+08:00',
+            type: 'text_delta',
+            payload: { delta: '不应显示的增量' },
+          },
+          {
+            runId: 11,
+            seq: 3,
+            createdAt: '2026-12-29T10:00:02+08:00',
+            type: 'text',
+            payload: { text: '**完整内容** [1] ![外部图片](https://evil.example/a.png) [危险](javascript:alert(1)) <script>alert(1)</script>' },
+          },
+          {
+            runId: 11,
+            seq: 4,
+            createdAt: '2026-12-29T10:00:03+08:00',
+            type: 'tool_result',
+            payload: {
+              toolCallId: 31,
+              toolName: 'analyze_event',
+              status: 'SUCCEEDED',
+              resultSummary: '已整理可见事件数据',
+              refs: [{ type: 'EVENT', id: 7, code: 'YS-1102' }],
+            },
+          },
+        ]),
+      },
+    })
+
+    await nextTick()
+    expect(wrapper.text()).toContain('完整内容')
+    expect(wrapper.text()).not.toContain('不应显示的增量')
+    expect(wrapper.find('.answer-content strong').text()).toBe('完整内容')
+    expect(wrapper.find('.answer-content img').exists()).toBe(false)
+    expect(wrapper.find('.answer-content a[href^="javascript"]').exists()).toBe(false)
+    expect(wrapper.find('.cite-inline').exists()).toBe(true)
+
+    await wrapper.find('.cite-inline').trigger('click')
+    expect(wrapper.emitted('source')).toEqual([[{ type: 'EVENT', id: 7, code: 'YS-1102' }]])
+  })
+
+  it('shows only the latest valid approval and emits the parent decision', async () => {
+    const wrapper = mount(AgentAnswer, { props: { detail: approvalDetail('2099-12-29T10:10:00+08:00') } })
+
+    expect(wrapper.text()).toContain('需要你确认后执行')
+    expect(wrapper.text()).toContain('create_task')
+    expect(wrapper.get('[data-action="confirm-approval"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('[data-action="confirm-approval"]').trigger('click')
+    expect(wrapper.emitted('decide')).toEqual([[91, true]])
+    expect(wrapper.get('[data-action="confirm-approval"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('renders an expired approval as read-only and notifies the parent once', () => {
+    const wrapper = mount(AgentAnswer, { props: { detail: approvalDetail('2020-01-01T00:00:00+08:00') } })
+
+    expect(wrapper.text()).toContain('确认已超时 · 未执行任何操作')
+    expect(wrapper.find('[data-action="confirm-approval"]').exists()).toBe(false)
+    expect(wrapper.emitted('expired')).toEqual([[91]])
+  })
+
+  it('keeps historical cards read-only and offers retry for a failed run', async () => {
+    const wrapper = mount(AgentAnswer, {
+      props: {
+        readonly: true,
+        detail: detail('FAILED', [
+          started(),
+          {
+            runId: 11,
+            seq: 2,
+            createdAt: '2026-12-29T10:00:02+08:00',
+            type: 'error',
+            payload: { code: 'LLM_UPSTREAM_ERROR', message: 'upstream stack trace', retryable: true },
+          },
+        ]),
+      },
+    })
+
+    expect(wrapper.text()).toContain('模型服务暂时不可用，请稍后重试。')
+    expect(wrapper.text()).not.toContain('upstream stack trace')
+    expect(wrapper.text()).toContain('只读历史')
+    expect(wrapper.find('[data-action="retry"]').exists()).toBe(false)
+  })
+})

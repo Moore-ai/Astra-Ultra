@@ -93,6 +93,7 @@ for (const width of [1440, 1024]) {
     await expect(page).toHaveURL(/\/admin\/users$/)
     await page.reload()
     await expect(nav.getByRole('link', { name: '系统管理' })).toBeVisible()
+    await expect(nav.getByRole('button', { name: 'AI 助手' })).toHaveCount(0)
     await expect(nav.getByRole('link')).toHaveCount(1)
     await capture(page, 'admin')
     await page.goto('/messages')

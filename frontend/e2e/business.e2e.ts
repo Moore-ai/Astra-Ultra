@@ -365,6 +365,13 @@ for (const width of [1440, 1024]) {
     await page.goto('/messages?cid=4')
     await expect(page.getByText('大家好，今晚的保障安排已经确认了吗？', { exact: true })).toBeVisible()
 
+    await page.getByRole('button', { name: 'AI 总结' }).click()
+    const assistant = page.getByRole('dialog', { name: 'AI 助手' })
+    await expect(assistant.getByRole('textbox')).toHaveValue('总结当前会话的要点、进展与待办')
+    await expect(assistant.getByRole('button', { name: /移除会话/ })).toContainText(groupSummary.name)
+    await assistant.getByRole('button', { name: '关闭 AI 助手' }).click()
+    await expect(page).toHaveURL(/\/messages\?cid=4$/)
+
     await page.getByRole('button', { name: '会话信息' }).click()
     const panel = page.getByRole('dialog', { name: '会话成员与事项' })
     await expect(panel).toContainText('周明')

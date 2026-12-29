@@ -10,9 +10,16 @@ import MessageHistory from './MessageHistory.vue'
 import MessageComposer from './MessageComposer.vue'
 import ProfileCard from './ProfileCard.vue'
 import RelatedQuestions from './RelatedQuestions.vue'
+import { useAgentEntry } from '../composables/agentEntry'
 
 type S = components['schemas']
-const props = defineProps<{ id: number; backQuery: Record<string, string | number>; anchorId?: number }>()
+const props = defineProps<{
+  id: number
+  backQuery: Record<string, string | number>
+  anchorId?: number
+  embedded?: boolean
+}>()
+const { summarize } = useAgentEntry()
 const emit = defineEmits<{ updated: []; sent: [message: S['Message']]; forbidden: [] }>()
 const auth = useAuth()
 const router = useRouter()
@@ -88,7 +95,11 @@ onBeforeUnmount(() => {
 <template>
   <section class="room" aria-label="当前会话">
     <header>
-      <RouterLink class="back" :to="{ path: '/messages', query: backQuery }" aria-label="返回会话列表"
+      <RouterLink
+        v-if="!embedded"
+        class="back"
+        :to="{ path: '/messages', query: backQuery }"
+        aria-label="返回会话列表"
         ><AppIcon name="arrow"
       /></RouterLink>
       <template v-if="conversation">
@@ -99,6 +110,9 @@ onBeforeUnmount(() => {
         <small>{{
           conversation.type === 'GROUP' ? '群聊 · ' + conversation.members.length + ' 人' : '单聊'
         }}</small>
+        <button v-if="!embedded" class="agent-entry" @click="summarize(conversation)">
+          <AppIcon name="spark" />AI 总结
+        </button>
         <button
           ref="infoButton"
           class="secondary"
@@ -217,6 +231,9 @@ header button,
 li small {
   margin-left: auto;
   flex: none;
+}
+header .agent-entry + button {
+  margin-left: 0;
 }
 .back {
   display: none;

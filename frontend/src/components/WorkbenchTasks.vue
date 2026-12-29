@@ -13,6 +13,7 @@ const props = defineProps<{
   tasks: Task[]
   sources: SourceMessageRef[]
   eventCode?: string
+  targetId?: number
 }>()
 
 const emit = defineEmits<{
@@ -22,6 +23,12 @@ const emit = defineEmits<{
 
 const auth = useAuth()
 const mineOnly = ref(false)
+watch(
+  () => props.targetId,
+  (id) => {
+    if (id) mineOnly.value = false
+  },
+)
 const dialogTask = ref<Task>()
 const dialog = ref<HTMLDialogElement>()
 const notice = ref('')
@@ -189,6 +196,7 @@ async function removeExistingTodo(task: Task) {
         class="task-row"
         :class="{ completed: task.status === 'COMPLETED' }"
         :data-task-id="task.id"
+        :aria-current="targetId === task.id ? 'true' : undefined"
       >
         <div class="task-topline">
           <span class="owner">{{ task.owner?.name ?? '待认领' }}</span>
@@ -316,6 +324,11 @@ async function removeExistingTodo(task: Task) {
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-semantic-card);
   background: var(--color-bg-card);
+}
+.task-row[aria-current='true'] {
+  background: var(--color-brand-primary-soft);
+  box-shadow: inset 3px 0 0 var(--color-brand-primary);
+  padding-inline: var(--space-12);
 }
 .tasks-header,
 .tasks-header > div,

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { components } from '../api/generated'
 import { roleNames } from '../stores/auth'
 import AppIcon from './AppIcon.vue'
+import { agentKey, type AgentEntry } from '../composables/agentEntry'
 
 const props = defineProps<{ user: components['schemas']['UserProfile'] }>()
 // 只在当前已登录的外壳中共享草稿。退出后随外壳销毁，不写入浏览器存储。
@@ -17,6 +18,20 @@ const trigger = ref<HTMLButtonElement>()
 const exitButton = ref<HTMLButtonElement>()
 const account = ref<HTMLElement>()
 const admin = computed(() => props.user.role === 'ADMIN')
+const AgentDialog = defineAsyncComponent(() => import('./AgentDialog.vue'))
+const agentOpen = ref(false)
+const entry = ref<AgentEntry>()
+const recentId = ref<number>()
+provide(agentKey, (initial) => {
+  if (admin.value || agentOpen.value) return
+  entry.value = initial
+  agentOpen.value = true
+})
+function closeAgent(id?: number) {
+  if (id || !entry.value) recentId.value = id
+  entry.value = undefined
+  agentOpen.value = false
+}
 const business = [
   { path: '/work', icon: 'work', title: '工作台' },
   { path: '/messages', icon: 'messages', title: '消息' },
@@ -114,13 +129,20 @@ onUnmounted(() => {
           <small v-if="['review', 'dashboard'].includes(link.icon)">规划中</small>
         </RouterLink>
         <div v-if="!admin" class="assistant">
-          <button disabled title="AI 助手暂未开放" aria-label="AI 助手暂未开放">
+          <button
+            title="AI 助手"
+            aria-label="AI 助手"
+            aria-haspopup="dialog"
+            :aria-expanded="agentOpen"
+            @click="agentOpen = true"
+          >
             <AppIcon name="spark" /><span>AI 助手</span>
           </button>
         </div>
       </nav>
     </aside>
     <main><slot /></main>
+    <AgentDialog v-if="!admin && agentOpen" :entry="entry" :resume-id="recentId" @close="closeAgent" />
   </div>
 </template>
 
@@ -276,6 +298,10 @@ nav [aria-current='page'] {
 }
 .assistant button {
   color: var(--color-ai-hover);
+}
+.assistant button:hover,
+.assistant button[aria-expanded='true'] {
+  background: var(--color-ai-soft-hover);
 }
 @media (max-width: 1023px) {
   .shell {
