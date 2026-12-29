@@ -48,6 +48,15 @@ for (const width of [1440, 1024]) {
         return ok(profile())
       }
       if (path === '/api/auth/logout') return ok(null)
+      if (path === '/api/admin/users' && role === 'ADMIN') {
+        return ok({
+          items: [{ ...profile(), builtin: true }],
+          page: 1,
+          pageSize: 20,
+          total: 1,
+          stats: { total: 1, active: 1, disabled: 0, roleCounts: { ADMIN: 1 } },
+        } satisfies components['schemas']['AdminUserList'])
+      }
       if (path === '/api/workbench/events' && role !== 'ADMIN') {
         return ok({
           items: [],
@@ -95,6 +104,7 @@ for (const width of [1440, 1024]) {
     await expect(nav.getByRole('link', { name: '系统管理' })).toBeVisible()
     await expect(nav.getByRole('button', { name: 'AI 助手' })).toHaveCount(0)
     await expect(nav.getByRole('link')).toHaveCount(1)
+    await expect(page.getByText('内置账号 · 不可停用')).toBeVisible()
     await capture(page, 'admin')
     await page.goto('/messages')
     await expect(page).toHaveURL(/\/403\?area=business$/)

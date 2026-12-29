@@ -113,7 +113,9 @@ const isDirty = computed(() => {
 const displayMaskedKey = computed(() => {
   // Only trust a server value that visibly contains a mask. Never render a
   // value that could accidentally be an upstream plain-text key.
-  return apiKeyMasked.value.includes('*') ? apiKeyMasked.value : '已配置（已脱敏）'
+  return /^[A-Za-z0-9_-]{0,16}\*{4}[A-Za-z0-9_-]{0,8}$/.test(apiKeyMasked.value)
+    ? apiKeyMasked.value
+    : '已配置（已脱敏）'
 })
 
 const metaText = computed(() => {
@@ -424,6 +426,7 @@ function handleBeforeUnload(event: BeforeUnloadEvent) {
 }
 
 onBeforeRouteLeave(() => {
+  if (!auth.token || !auth.user) return true
   if (saving.value || testing.value) return false
   if (!isDirty.value) return true
   return window.confirm('放弃未保存的修改？')
@@ -474,7 +477,7 @@ onBeforeUnmount(() => {
       <section class="model-card" data-testid="model-service-card">
         <header class="card-header">
           <div class="card-title">
-            <span class="card-icon"><AppIcon name="admin" /></span>
+            <span class="card-icon"><AppIcon name="cpu" /></span>
             <div>
               <h2>模型服务（OpenAI 兼容）</h2>
               <p>兼容 OpenAI Chat Completions 协议；Agent 运行时读取此处保存的配置。</p>

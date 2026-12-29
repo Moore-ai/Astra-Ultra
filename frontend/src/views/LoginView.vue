@@ -23,10 +23,13 @@ const notices = {
   expired: '登录已过期，请重新登录。',
   disabled: '账号已停用，请联系系统管理员。',
   logout: '已退出登录',
+  role: '角色已变更，请重新登录。',
 }
 const notice = computed(() => {
   const reason = route.query.reason
-  return reason === 'expired' || reason === 'disabled' || reason === 'logout' ? notices[reason] : ''
+  return reason === 'expired' || reason === 'disabled' || reason === 'logout' || reason === 'role'
+    ? notices[reason]
+    : ''
 })
 
 onMounted(() => accountField.value?.focus())

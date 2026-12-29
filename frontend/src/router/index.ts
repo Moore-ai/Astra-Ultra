@@ -76,7 +76,7 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
         meta: { area: 'admin' },
         children: [
           { path: '', redirect: '/admin/users' },
-          section('users', '用户与权限', 'admin'),
+          { path: 'users', component: () => import('../views/UsersView.vue'), meta: { title: '用户与权限' } },
           {
             path: 'skills',
             component: () => import('../views/SkillsView.vue'),

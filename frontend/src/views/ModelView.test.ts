@@ -78,7 +78,7 @@ async function mountView(config: Schemas['ModelConfigView'] = configured) {
     { global: { plugins: [pinia, router] } },
   )
   await flushPromises()
-  return { view, router }
+  return { view, router, auth }
 }
 
 beforeEach(() => {
@@ -86,10 +86,20 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
 
 describe('ModelView', () => {
+  it('does not keep a dirty settings page open after the session is cleared', async () => {
+    const { view, router, auth } = await mountView()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await view.get('#model-name').setValue('changed-model')
+    auth.clear()
+    await router.push('/admin/users')
+    expect(router.currentRoute.value.path).toBe('/admin/users')
+    expect(confirm).not.toHaveBeenCalled()
+  })
   it('loads a redacted configuration and exposes stable E2E selectors', async () => {
     const { view } = await mountView()
 
