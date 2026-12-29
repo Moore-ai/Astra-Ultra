@@ -363,7 +363,11 @@ const copyText = computed(() => {
 const canCopy = computed(() => Boolean(copyText.value) && !['FAILED', 'TIMEOUT'].includes(statusForDisplay.value) && !props.disconnected)
 
 async function copyAnswer() {
-  if (!canCopy.value || !navigator.clipboard?.writeText) return
+  if (!canCopy.value) return
+  if (!navigator.clipboard?.writeText) {
+    copyStatus.value = '复制失败，请手动选择文本'
+    return
+  }
   try {
     await navigator.clipboard.writeText(copyText.value)
     copyStatus.value = '已复制'
@@ -417,6 +421,7 @@ type TimelineEntry = {
 }
 
 function stateForTool(status: Schemas['ToolCallStatus'] | undefined): TimelineState {
+  if (!status) return 'pending'
   if (status === 'FAILED') return 'error'
   if (status === 'CANCELLED' || status === 'REJECTED') return 'muted'
   if (status === 'EXECUTING' || status === 'PENDING_APPROVAL' || status === 'PROPOSED') return 'pending'

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { nextTick } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { components } from '../api/generated'
 import AgentAnswer from './AgentAnswer.vue'
@@ -76,6 +76,8 @@ function approvalDetail(expiresAt: string): Schemas['AgentRunDetail'] {
 
 describe('AgentAnswer', () => {
   it('uses the complete text event over deltas and sanitizes Markdown', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     const wrapper = mount(AgentAnswer, {
       props: {
         detail: detail('SUCCEEDED', [
@@ -121,6 +123,11 @@ describe('AgentAnswer', () => {
 
     await wrapper.find('.cite-inline').trigger('click')
     expect(wrapper.emitted('source')).toEqual([[{ type: 'EVENT', id: 7, code: 'YS-1102' }]])
+
+    await wrapper.get('[data-action="copy"]').trigger('click')
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('完整内容 [1]'))
+    expect(writeText.mock.calls[0][0]).toContain('来源：\n[1] YS-1102')
+    expect(writeText.mock.calls[0][0]).not.toContain('<script>')
   })
 
   it('shows only the latest valid approval and emits the parent decision', async () => {
@@ -164,5 +171,22 @@ describe('AgentAnswer', () => {
     expect(wrapper.text()).not.toContain('upstream stack trace')
     expect(wrapper.text()).toContain('只读历史')
     expect(wrapper.find('[data-action="retry"]').exists()).toBe(false)
+  })
+
+  it('uses the final trace timestamp for terminal duration and does not invent one', () => {
+    const finished = {
+      runId: 11,
+      seq: 2,
+      createdAt: '2026-12-29T10:00:06+08:00',
+      type: 'run_finished',
+      payload: { status: 'SUCCEEDED' },
+    } satisfies Schemas['AgentTraceEvent']
+    const withFinished = detail('SUCCEEDED', [started(), finished])
+    withFinished.run.endedAt = null
+    expect(mount(AgentAnswer, { props: { detail: withFinished } }).text()).toContain('· 6.0s')
+
+    const withoutFinished = detail('SUCCEEDED', [started()])
+    withoutFinished.run.endedAt = null
+    expect(mount(AgentAnswer, { props: { detail: withoutFinished } }).text()).not.toContain('耗时')
   })
 })

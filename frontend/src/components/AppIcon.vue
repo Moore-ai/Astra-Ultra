@@ -1,5 +1,8 @@
 <script setup lang="ts">
 const icons = {
+  puzzle: 'M3 4h6a3 3 0 1 1 6 0h5v6a3 3 0 1 0 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6Z',
+  cpu: 'M5 5h14v14H5ZM9 9h6v6H9ZM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+  document: 'M5 3h10l4 4v14H5ZM14 3v5h5M9 12h6m-6 4h6',
   spark:
     'M10 3C10.8 9.1 12.9 11.2 19 12C12.9 12.8 10.8 14.9 10 21C9.2 14.9 7.1 12.8 1 12C7.1 11.2 9.2 9.1 10 3ZM19 1V7M16 4H22M20 17V21M18 19H22',
   work: 'M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z',
