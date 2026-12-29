@@ -48,6 +48,15 @@ for (const width of [1440, 1024]) {
         return ok(profile())
       }
       if (path === '/api/auth/logout') return ok(null)
+      if (path === '/api/workbench/events' && role !== 'ADMIN') {
+        return ok({
+          items: [],
+          page: 1,
+          pageSize: 6,
+          total: 0,
+          counts: { mine: 0, other: 0, all: 0, pending: 0 },
+        } satisfies components['schemas']['WorkbenchEventPage'])
+      }
       failures.push(path)
       return route.abort()
     })

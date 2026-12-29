@@ -139,7 +139,7 @@ it.each(['//outside.example', '/admin/users', '/login', 'https://outside.example
   async (redirect) => {
     await open('/login?redirect=' + encodeURIComponent(redirect))
     await submit()
-    expect(router.currentRoute.value.path).toBe('/work')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/work'))
     expect(view.find('a[href="/messages"]').exists()).toBe(true)
   },
 )

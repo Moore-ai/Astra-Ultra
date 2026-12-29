@@ -1,0 +1,415 @@
+import { expect, test, type Page, type Route } from '@playwright/test'
+import type { components } from '../src/api/generated'
+
+type S = components['schemas']
+type ApiSuccess<T> = S['ApiResponseBase'] & { data: T }
+
+const syntheticToken = 'business-e2e-session'
+const syntheticPassword = 'business-e2e-password'
+
+const currentUser = {
+  id: 8,
+  account: 'U008',
+  name: '林晓宁',
+  role: 'OPS',
+  status: 'ACTIVE',
+  departmentId: 2,
+  departmentName: '云网运营部',
+  position: '运维人员',
+  sharedGroups: [],
+} satisfies S['UserProfile']
+
+const currentSummary = {
+  id: currentUser.id,
+  account: currentUser.account,
+  name: currentUser.name,
+  role: currentUser.role,
+  status: currentUser.status,
+  departmentId: currentUser.departmentId,
+  departmentName: currentUser.departmentName,
+  position: currentUser.position,
+} satisfies S['UserSummary']
+
+const colleagueSummary = {
+  id: 2,
+  account: 'U002',
+  name: '周明',
+  role: 'MANAGER',
+  status: 'ACTIVE',
+  departmentId: 2,
+  departmentName: '云网运营部',
+  position: '值班主管',
+  leaderId: null,
+  leaderName: null,
+} satisfies S['UserSummary']
+
+const groupRef = {
+  id: 4,
+  code: 'C004',
+  name: '高校保障群',
+  memberCount: 2,
+} satisfies S['GroupRef']
+
+const colleagueProfile = {
+  ...colleagueSummary,
+  sharedGroups: [groupRef],
+} satisfies S['UserProfile']
+
+const department = {
+  id: 2,
+  name: '云网运营部',
+  sortOrder: 1,
+  memberCount: 2,
+} satisfies S['Department']
+
+function makeMessage(id: number, sender: S['UserSummary'], content: string, conversationId = 4) {
+  return {
+    id,
+    code: `M${String(id).padStart(4, '0')}`,
+    conversationId,
+    senderId: sender.id,
+    senderName: sender.name,
+    senderPosition: sender.position,
+    content,
+    sentAt: `2026-12-29T10:${String(20 + id).padStart(2, '0')}:00+08:00`,
+    mentions: [],
+  } satisfies S['Message']
+}
+
+const groupSummary = {
+  id: 4,
+  code: 'C004',
+  type: 'GROUP',
+  name: '高校保障群',
+  memberCount: 2,
+  lastMessage: {
+    id: 3,
+    code: 'M0003',
+    senderId: colleagueSummary.id,
+    senderName: colleagueSummary.name,
+    contentPreview: '晚间窗口调整，已同步值班安排。',
+    sentAt: '2026-12-29T10:23:00+08:00',
+  },
+  hasMention: true,
+} satisfies S['ConversationSummary']
+
+const directSummary = {
+  id: 5,
+  code: 'C005',
+  type: 'DIRECT',
+  name: colleagueSummary.name,
+  memberCount: 2,
+  lastMessage: null,
+  hasMention: false,
+} satisfies S['ConversationSummary']
+
+const conversationRows: S['ConversationSummary'][] = [groupSummary, directSummary]
+
+const groupDetail = {
+  id: groupSummary.id,
+  code: groupSummary.code,
+  type: groupSummary.type,
+  name: groupSummary.name,
+  members: [currentSummary, colleagueSummary],
+  visibleMessageCount: 3,
+} satisfies S['ConversationDetail']
+
+const directDetail = {
+  id: directSummary.id,
+  code: directSummary.code,
+  type: directSummary.type,
+  name: directSummary.name,
+  members: [currentSummary, colleagueSummary],
+  visibleMessageCount: 0,
+} satisfies S['ConversationDetail']
+
+const relatedItems = {
+  items: [
+    {
+      id: 7,
+      code: 'Q0007',
+      eventId: 11,
+      title: '窗口时间确认',
+      status: 'OPEN',
+      replyMessageIds: [],
+    },
+  ],
+  page: 1,
+  pageSize: 10,
+  total: 1,
+} satisfies S['ConversationQuestionPage']
+
+const workbenchEvents = {
+  counts: { mine: 0, other: 0, all: 0, pending: 0 },
+  items: [],
+  page: 1,
+  pageSize: 20,
+  total: 0,
+} satisfies S['WorkbenchEventPage']
+
+function ok<T>(data: T): ApiSuccess<T> {
+  return {
+    code: 'OK',
+    message: '成功',
+    requestId: 'business-e2e',
+    data,
+  } satisfies ApiSuccess<T>
+}
+
+async function fail(route: Route, status: number, code: S['ErrorCode']) {
+  await route.fulfill({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify({ code, message: '合成请求失败', requestId: 'business-e2e-failure' }),
+  })
+}
+
+function paged<T>(items: T[], pageSize: number) {
+  return { items, page: 1, pageSize, total: items.length }
+}
+
+async function installBusinessApi(page: Page) {
+  const messages: Record<number, S['Message'][]> = {
+    4: [
+      makeMessage(1, colleagueSummary, '大家好，今晚的保障安排已经确认了吗？'),
+      makeMessage(2, currentSummary, '已确认人员安排，值班期间请留意告警。'),
+      makeMessage(3, colleagueSummary, '晚间窗口调整，已同步值班安排。'),
+    ],
+    5: [],
+  }
+  const messageKeys: string[] = []
+  const unexpected: string[] = []
+  let meRequests = 0
+  let relatedRequests = 0
+  let sendAttempts = 0
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+    const method = request.method()
+    const authorized = request.headers().authorization === `Bearer ${syntheticToken}`
+    const fulfill = <T>(data: T) => route.fulfill({ json: ok(data) })
+
+    if (path === '/api/auth/login' && method === 'POST') {
+      const result = {
+        token: syntheticToken,
+        expiresAt: '2099-01-01T00:00:00Z',
+        user: currentUser,
+      } satisfies S['LoginResult']
+      return fulfill(result)
+    }
+
+    if (!authorized) {
+      unexpected.push(`${method} ${path} missing synthetic authorization`)
+      return fail(route, 401, 'UNAUTHORIZED')
+    }
+
+    if (path === '/api/auth/me' && method === 'GET') {
+      meRequests += 1
+      return fulfill(currentUser)
+    }
+    if (path === '/api/auth/logout' && method === 'POST') return fulfill(null)
+
+    if (path === '/api/directory/departments' && method === 'GET') {
+      return fulfill([department] satisfies S['Department'][])
+    }
+    if (path === '/api/directory/users' && method === 'GET') {
+      const query = (url.searchParams.get('q') ?? '').toLocaleLowerCase()
+      const items: S['UserSummary'][] = [currentSummary, colleagueSummary].filter((item) =>
+        `${item.name} ${item.account} ${item.departmentName} ${item.position}`
+          .toLocaleLowerCase()
+          .includes(query),
+      )
+      const pageSize = Number(url.searchParams.get('pageSize') ?? '20')
+      return fulfill(paged(items, pageSize) satisfies S['UserPage'])
+    }
+    if (path === '/api/directory/users/2' && method === 'GET') return fulfill(colleagueProfile)
+
+    if (path === '/api/conversations/direct' && method === 'POST') {
+      const body = request.postDataJSON() as S['DirectConversationRequest']
+      if (body.userId !== colleagueSummary.id) {
+        unexpected.push(`${method} ${path} unexpected user id`)
+        return fail(route, 400, 'BAD_REQUEST')
+      }
+      return fulfill(directDetail)
+    }
+    if (path === '/api/conversations' && method === 'GET') {
+      const filter = url.searchParams.get('filter')
+      const query = (url.searchParams.get('q') ?? '').toLocaleLowerCase()
+      const items = conversationRows.filter((row) => {
+        if (filter === 'group' && row.type !== 'GROUP') return false
+        if (filter === 'dm' && row.type !== 'DIRECT') return false
+        if (filter === 'at' && !row.hasMention) return false
+        return `${row.name} ${row.code} ${row.lastMessage?.contentPreview ?? ''}`
+          .toLocaleLowerCase()
+          .includes(query)
+      })
+      const pageSize = Number(url.searchParams.get('pageSize') ?? '20')
+      return fulfill(paged(items.slice(0, pageSize), pageSize) satisfies S['ConversationPage'])
+    }
+    if (/^\/api\/conversations\/\d+$/.test(path) && method === 'GET') {
+      const pathParts = path.split('/')
+      const conversationId = Number(pathParts[pathParts.length - 1])
+      if (conversationId === 4) return fulfill(groupDetail)
+      if (conversationId === 5) return fulfill(directDetail)
+      return fail(route, 404, 'NOT_FOUND')
+    }
+    if (/^\/api\/conversations\/\d+\/messages$/.test(path)) {
+      const pathParts = path.split('/')
+      const conversationId = Number(pathParts[pathParts.length - 2])
+      if (!(conversationId in messages)) return fail(route, 404, 'NOT_FOUND')
+      if (method === 'GET') {
+        const items = messages[conversationId]
+        const last = items[items.length - 1]
+        return fulfill({
+          items,
+          hasMore: false,
+          nextBeforeId: items[0]?.id ?? null,
+          nextAfterId: last?.id ?? null,
+        } satisfies S['MessagePage'])
+      }
+      if (method === 'POST') {
+        const body = request.postDataJSON() as S['SendMessageRequest']
+        if ('questionId' in body) unexpected.push(`${method} ${path} sent questionId`)
+        messageKeys.push(request.headers()['x-idempotency-key'] ?? '')
+        sendAttempts += 1
+        if (sendAttempts === 1) return fail(route, 503, 'INTERNAL_ERROR')
+        const message = makeMessage(
+          messages[conversationId].length + 1,
+          currentSummary,
+          body.content,
+          conversationId,
+        )
+        messages[conversationId].push(message)
+        const result = { deduplicated: false, message } satisfies S['SendMessageResult']
+        return fulfill(result)
+      }
+    }
+    if (path === '/api/workbench/conversations/4/questions' && method === 'GET') {
+      relatedRequests += 1
+      if (relatedRequests === 1) return fail(route, 503, 'INTERNAL_ERROR')
+      return fulfill(relatedItems)
+    }
+    if (path === '/api/workbench/events' && method === 'GET') return fulfill(workbenchEvents)
+    if (path === '/api/workbench/items/event/11' && method === 'GET') {
+      return fulfill({
+        itemType: 'event',
+        itemId: 11,
+        eventId: 11,
+        code: 'YS-11',
+        title: '园区保障',
+        pendingTags: ['等我答'],
+        sources: [{ id: 1, code: 'M1', conversationId: 4 }],
+        progress: { summary: '确认安排中', messageIds: [1], evidenceTime: null },
+        nextStep: '确认施工窗口',
+        ownerName: currentUser.name,
+        related: true,
+        tasks: [],
+        evidence: [],
+        questions: [
+          {
+            ...relatedItems.items[0],
+            eventCode: 'YS-11',
+            questionText: '何时开始保障？',
+            askedBy: colleagueSummary,
+            askedAt: '2026-12-28T10:00:00Z',
+            kind: '询问',
+            topic: '保障',
+            sourceMessageIds: [1],
+            replies: [],
+          },
+        ],
+      } satisfies S['WorkbenchDetail'])
+    }
+    if (path === '/api/chat/stream' && method === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': heartbeat\n\n' })
+    }
+
+    unexpected.push(`${method} ${path}`)
+    return fail(route, 404, 'NOT_FOUND')
+  })
+
+  return { messageKeys, unexpected, meRequests: () => meRequests, relatedRequests: () => relatedRequests }
+}
+
+async function capture(page: Page, label: string) {
+  const directory = (
+    globalThis as typeof globalThis & { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env?.ASTRA_EVIDENCE_DIR
+  if (!directory) return
+  const width = page.viewportSize()?.width
+  await page.screenshot({
+    path: `${directory}/business-${label}-${width}x900.png`,
+    animations: 'disabled',
+  })
+}
+
+for (const width of [1440, 1024]) {
+  test(`synthetic business flows at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    const api = await installBusinessApi(page)
+
+    await page.goto('/login')
+    await page.locator('#account').fill(currentUser.account)
+    await page.locator('#password').fill(syntheticPassword)
+    await page.locator('#password').press('Enter')
+    await expect(page).toHaveURL(/\/work$/)
+
+    await page.reload()
+    await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible()
+    expect(api.meRequests()).toBe(1)
+
+    await page.goto('/messages?cid=4')
+    await expect(page.getByText('大家好，今晚的保障安排已经确认了吗？', { exact: true })).toBeVisible()
+
+    await page.getByRole('button', { name: '会话信息' }).click()
+    const panel = page.getByRole('dialog', { name: '会话成员与事项' })
+    await expect(panel).toContainText('周明')
+    await expect(panel.getByRole('alert')).toContainText('相关事项加载失败')
+    await panel.getByRole('button', { name: '重试' }).click()
+    await expect(panel.getByRole('link', { name: /窗口时间确认/ })).toHaveAttribute(
+      'href',
+      '/work/event/11?issue=7',
+    )
+    await capture(page, 'related')
+    await panel.getByRole('link', { name: /窗口时间确认/ }).click()
+    await expect(page.getByRole('heading', { name: '园区保障' })).toBeVisible()
+    await expect(page.getByLabel('关联问题', { exact: true })).toHaveValue('7')
+    await page.goBack()
+    await expect(page).toHaveURL(/\/messages\?cid=4$/)
+
+    const editor = page.locator('textarea').first()
+    const content = '已复核，请查收。'
+    await editor.fill(content)
+    await editor.press('Control+Enter')
+    const composerError = page.locator('.composer-error')
+    await expect(composerError).toContainText('发送失败')
+    await expect(editor).toHaveValue(content)
+    await composerError.getByRole('button', { name: '重试' }).click()
+    await expect(page.getByText(content, { exact: true }).last()).toBeVisible()
+    expect(api.messageKeys).toHaveLength(2)
+    expect(api.messageKeys[0]).toBeTruthy()
+    expect(api.messageKeys[0]).toBe(api.messageKeys[1])
+    await capture(page, 'retry')
+
+    await page.getByRole('link', { name: '通讯录' }).click()
+    await expect(page).toHaveURL(/\/directory$/)
+    const colleagueRow = page.locator('[data-user-id="2"]')
+    await expect(colleagueRow).toContainText('周明')
+    await colleagueRow.getByRole('button', { name: '查看资料' }).click()
+    const profile = page.getByRole('dialog', { name: '人员资料' })
+    await expect(profile).toContainText('周明')
+    await expect(profile).toContainText('值班主管')
+    await capture(page, 'profile')
+    await profile.getByRole('button', { name: '发消息' }).click()
+    await expect(page).toHaveURL(/\/messages\?cid=5$/)
+    await expect(page.locator('textarea').first()).toBeVisible()
+
+    expect(api.relatedRequests()).toBe(2)
+    expect(api.unexpected).toEqual([])
+    expect(pageErrors).toEqual([])
+  })
+}

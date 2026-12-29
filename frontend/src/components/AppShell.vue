@@ -8,6 +8,7 @@ import AppIcon from './AppIcon.vue'
 const props = defineProps<{ user: components['schemas']['UserProfile'] }>()
 // 只在当前已登录的外壳中共享草稿。退出后随外壳销毁，不写入浏览器存储。
 provide('messageDrafts', new Map())
+provide('replyDrafts', new Map())
 provide('messageQuotes', ref<Record<number, components['schemas']['Message']>>({}))
 defineEmits<{ logout: [] }>()
 const route = useRoute()

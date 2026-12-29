@@ -12,7 +12,7 @@ import ProfileCard from './ProfileCard.vue'
 import RelatedQuestions from './RelatedQuestions.vue'
 
 type S = components['schemas']
-const props = defineProps<{ id: number; backQuery: Record<string, string | number> }>()
+const props = defineProps<{ id: number; backQuery: Record<string, string | number>; anchorId?: number }>()
 const emit = defineEmits<{ updated: []; sent: [message: S['Message']]; forbidden: [] }>()
 const auth = useAuth()
 const router = useRouter()
@@ -62,7 +62,15 @@ async function toggle() {
   else infoButton.value?.focus()
 }
 function outside(e: Event) {
-  if (info.value && !panel.value?.contains(e.target as Node) && !infoButton.value?.contains(e.target as Node))
+  // 重试时按钮可能已经被加载状态替换，事件路径仍保留原来所属的面板。
+  const path = e.composedPath()
+  if (
+    info.value &&
+    panel.value &&
+    !path.includes(panel.value) &&
+    infoButton.value &&
+    !path.includes(infoButton.value)
+  )
     void toggle()
 }
 function sent(message: S['Message']) {
@@ -113,6 +121,7 @@ onBeforeUnmount(() => {
         :key="id"
         ref="history"
         :conversation-id="id"
+        :anchor-id="anchorId"
         @quote="quotes[id] = $event"
         @profile="profile = $event"
         @updated="emit('updated')"

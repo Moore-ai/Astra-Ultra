@@ -19,10 +19,12 @@ vi.mock('../api/history', () => ({
   getMessageContext: mocks.getMessageContext,
 }))
 vi.mock('../sse/chat', () => ({
-  startChatStream: mocks.startChatStream.mockImplementation((_token: string, handlers: typeof mocks.handlers) => {
-    mocks.handlers = handlers
-    return { close: vi.fn(), done: Promise.resolve() }
-  }),
+  startChatStream: mocks.startChatStream.mockImplementation(
+    (_token: string, handlers: typeof mocks.handlers) => {
+      mocks.handlers = handlers
+      return { close: vi.fn(), done: Promise.resolve() }
+    },
+  ),
 }))
 
 const user = {
@@ -107,6 +109,17 @@ describe('MessageHistory', () => {
     expect(wrapper.emitted('quote')).toEqual([[other]])
     await wrapper.get('.avatar').trigger('click')
     expect(wrapper.emitted('profile')).toEqual([[9]])
+  })
+
+  it('locates a deep linked message outside the current page without advancing the recovery cursor', async () => {
+    mocks.getMessageContext.mockResolvedValue({ anchor: older, before: [], after: [] })
+    const wrapper = mountHistory()
+    await flushPromises()
+    await wrapper.setProps({ anchorId: 802 })
+    await flushPromises()
+    expect(wrapper.get('#message-802').classes()).toContain('highlighted')
+    expect(mocks.getMessageContext).toHaveBeenCalledOnce()
+    wrapper.unmount()
   })
 
   it('loads older messages and keeps the exposed append entry point idempotent', async () => {

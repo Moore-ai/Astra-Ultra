@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, reactive, ref, toRef, watch } from 'vue'
+import { nextTick, onBeforeUnmount, reactive, ref, toRef, watch } from 'vue'
 import dayjs from 'dayjs'
 import type { components } from '../api/generated'
 import { useAuth } from '../stores/auth'
@@ -7,7 +7,7 @@ import { useHistory } from '../composables/useHistory'
 
 type Message = components['schemas']['Message']
 
-const props = defineProps<{ conversationId: number }>()
+const props = defineProps<{ conversationId: number; anchorId?: number }>()
 const emit = defineEmits<{
   quote: [message: Message]
   profile: [userId: number]
@@ -22,11 +22,13 @@ let highlightTimer: ReturnType<typeof setTimeout> | undefined
 let preserveScroll = false
 let renderedOnce = false
 
-const history = reactive(useHistory(toRef(props, 'conversationId'), {
-  token: () => auth.token,
-  onUpdated: () => emit('updated'),
-  onForbidden: (scope) => emit('forbidden', scope),
-}))
+const history = reactive(
+  useHistory(toRef(props, 'conversationId'), {
+    token: () => auth.token,
+    onUpdated: () => emit('updated'),
+    onForbidden: (scope) => emit('forbidden', scope),
+  }),
+)
 
 function timeLabel(value: string): string {
   const date = dayjs(value)
@@ -53,8 +55,8 @@ async function locate(messageId: number) {
   const message = await history.locate(messageId)
   if (!message) return
   await nextTick()
-  const target = document.getElementById(`message-${message.id}`)
-  target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const target = scrollBox.value?.querySelector(`#message-${message.id}`)
+  target?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
   highlighted.value = message.id
   if (highlightTimer !== undefined) clearTimeout(highlightTimer)
   highlightTimer = setTimeout(() => {
@@ -101,11 +103,7 @@ watch(
     const element = scrollBox.value
     // Initial history loads at the end. Subsequent SSE pages only move the
     // viewport when the user was already reading the newest messages.
-    if (
-      !element ||
-      !renderedOnce ||
-      element.scrollHeight - element.scrollTop - element.clientHeight < 96
-    ) {
+    if (!element || !renderedOnce || element.scrollHeight - element.scrollTop - element.clientHeight < 96) {
       scrollToBottom()
     }
     renderedOnce = true
@@ -120,6 +118,17 @@ watch(
   },
 )
 
+watch(
+  () => [props.anchorId, history.loading] as const,
+  async ([anchor, loading]) => {
+    if (!loading && anchor && Number.isSafeInteger(anchor) && anchor > 0) {
+      await nextTick()
+      await locate(anchor)
+    }
+  },
+  { immediate: true, flush: 'post' },
+)
+onBeforeUnmount(() => clearTimeout(highlightTimer))
 defineExpose({ append })
 </script>
 

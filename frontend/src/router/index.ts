@@ -52,8 +52,16 @@ export function createAppRouter(pinia: Pinia, history: RouterHistory = createWeb
     routes: [
       { path: '/', redirect: '/login' },
       { path: '/login', name: 'login', component: LoginView, meta: { title: '登录' } },
-      section('/work', '工作台', 'business'),
-      section('/work/:itemType(event|question)/:itemId(\\d+)', '工作台详情', 'business'),
+      {
+        path: '/work',
+        component: () => import('../views/WorkbenchView.vue'),
+        meta: { title: '工作台', area: 'business' },
+      },
+      {
+        path: '/work/:itemType(event|question)/:itemId(\\d+)',
+        component: () => import('../views/WorkbenchDetail.vue'),
+        meta: { title: '工作台详情', area: 'business' },
+      },
       { path: '/messages', component: MessagesView, meta: { area: 'business', title: '消息' } },
       {
         path: '/directory',

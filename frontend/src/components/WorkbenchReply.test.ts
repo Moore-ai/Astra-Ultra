@@ -1,0 +1,268 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import type { components } from '../api/generated'
+import { useAuth } from '../stores/auth'
+import WorkbenchReply from './WorkbenchReply.vue'
+
+const { conversations, replyInWorkbench } = vi.hoisted(() => ({
+  conversations: vi.fn(),
+  replyInWorkbench: vi.fn(),
+}))
+
+vi.mock('../api/client', async (original) => {
+  const actual = await original<typeof import('../api/client')>()
+  return { ...actual, api: { ...actual.api, conversations } }
+})
+vi.mock('../api/reply', () => ({
+  createReplyIdempotencyKey: () => 'reply-key-test',
+  replyInWorkbench,
+}))
+
+type Schemas = components['schemas']
+
+const user = {
+  id: 8,
+  account: 'U008',
+  name: '测试用户',
+  departmentId: 3,
+  departmentName: '协同中心',
+  position: '值班员',
+  role: 'OPS',
+  status: 'ACTIVE',
+  sharedGroups: [],
+} satisfies Schemas['UserProfile']
+
+const conversation = {
+  id: 4,
+  code: 'C004',
+  type: 'GROUP',
+  name: '高校保障群',
+  memberCount: 12,
+  lastMessage: null,
+  hasMention: false,
+} satisfies Schemas['ConversationSummary']
+
+const direct = {
+  ...conversation,
+  id: 5,
+  code: 'C005',
+  type: 'DIRECT',
+  name: '李敏',
+  memberCount: 2,
+} satisfies Schemas['ConversationSummary']
+
+const question = {
+  id: 20,
+  code: 'Q-101',
+  eventId: 2,
+  eventCode: 'YS-1102',
+  title: '剩余高校复测进度',
+  questionText: '剩余两所高校的复测窗口是否确定？',
+  askedBy: { id: 9, name: '李敏' },
+  askedAt: '2026-12-24T10:12:00+08:00',
+  assignee: { id: 8, name: '测试用户' },
+  status: 'OPEN',
+  kind: '咨询',
+  topic: '复测',
+  sourceMessageIds: [803],
+  replies: [],
+} satisfies Schemas['Question']
+
+const detail = {
+  itemType: 'event',
+  itemId: 2,
+  eventId: 2,
+  code: 'YS-1102',
+  title: '三所高校晚高峰专线复测保障',
+  pendingTags: ['等我答'],
+  sources: [{ id: 803, code: 'MA000803', conversationId: 4 }],
+  progress: { summary: '两所高校已完成复测。', evidenceTime: null, messageIds: [803] },
+  nextStep: '今晚复测第三所高校。',
+  ownerName: '测试用户',
+  related: true,
+  questions: [question],
+  tasks: [],
+  evidence: [
+    {
+      id: 1,
+      messageId: 803,
+      messageCode: 'MA000803',
+      conversationName: '高校保障群',
+      conversationId: 4,
+      senderId: 8,
+      senderName: '测试用户',
+      sentAt: '2026-12-26T14:20:00+08:00',
+      summary: '已复测两所高校。',
+      stage: '进展',
+      kind: '进展',
+      useType: 'NORMAL',
+    },
+  ],
+} satisfies Schemas['WorkbenchDetail']
+
+const result = {
+  deduplicated: false,
+  message: {
+    id: 804,
+    code: 'MA000804',
+    conversationId: 4,
+    senderId: 8,
+    senderName: '测试用户',
+    content: '今晚可以复测。',
+    sentAt: '2026-12-28T12:01:00+08:00',
+  },
+  question: { id: 20, code: 'Q-101', title: question.title, status: 'REPLIED', eventId: 2 },
+} satisfies Schemas['WorkbenchReplyResult']
+
+let view: VueWrapper
+
+async function open(options: { questionId?: number; useMockConversationPages?: boolean } = {}) {
+  const pinia = createPinia()
+  const auth = useAuth(pinia)
+  auth.token = 'jwt-token'
+  auth.user = user
+  if (!options.useMockConversationPages) {
+    conversations.mockResolvedValue({ items: [conversation, direct], page: 1, pageSize: 100, total: 2 })
+  }
+  replyInWorkbench.mockResolvedValue(result)
+  view = mount(WorkbenchReply, {
+    props: { detail, ...options },
+    global: { plugins: [pinia], provide: { replyDrafts: new Map() } },
+  })
+  await flushPromises()
+  return view
+}
+
+beforeEach(() => {
+  conversations.mockReset()
+  replyInWorkbench.mockReset()
+})
+
+afterEach(() => view?.unmount())
+
+describe('WorkbenchReply', () => {
+  it('loads conversations, selects the question source conversation, and exposes evidence candidates', async () => {
+    await open({ questionId: 20 })
+
+    expect(conversations).toHaveBeenCalledWith(
+      'jwt-token',
+      { filter: 'all', page: 1, pageSize: 100 },
+      expect.any(AbortSignal),
+    )
+    expect((view.get('select[aria-label="回复到"]').element as HTMLSelectElement).value).toBe('4')
+    expect(view.get('select[aria-label="关联问题"]').element).toHaveProperty('value', '20')
+    await view.get('button[aria-label="引用证据"]').trigger('click')
+    expect(view.text()).toContain('MA000803')
+    expect(view.text()).toContain('将关联问题 Q-101')
+  })
+
+  it('continues formal conversation pagination beyond the first 100 results', async () => {
+    const largeList = Array.from({ length: 101 }, (_, index) =>
+      index === 0
+        ? conversation
+        : { ...conversation, id: 1000 + index, code: `C${1000 + index}`, name: `群聊 ${index}` },
+    )
+    conversations.mockImplementation((_token, query) => {
+      const page = Number((query as { page?: number }).page ?? 1)
+      return Promise.resolve({
+        items: page === 1 ? largeList.slice(0, 100) : largeList.slice(100),
+        page,
+        pageSize: 100,
+        total: largeList.length,
+      })
+    })
+
+    await open({ questionId: 20, useMockConversationPages: true })
+
+    expect(conversations.mock.calls.map((call) => (call[1] as { page?: number }).page)).toEqual([1, 2])
+    expect(view.findAll('select[aria-label="回复到"] option')).toHaveLength(102)
+    expect((view.get('select[aria-label="回复到"]').element as HTMLSelectElement).value).toBe('4')
+  })
+
+  it.each(['duplicate', 'empty'] as const)('stops pagination on an abnormal %s page', async (mode) => {
+    conversations.mockImplementation((_token, query) => {
+      const page = Number((query as { page?: number }).page ?? 1)
+      return Promise.resolve({
+        items: page === 1 ? [conversation] : mode === 'duplicate' ? [conversation] : [],
+        page,
+        pageSize: 100,
+        total: 250,
+      })
+    })
+
+    await open({ questionId: 20, useMockConversationPages: true })
+
+    expect(conversations.mock.calls.map((call) => (call[1] as { page?: number }).page)).toEqual([1, 2])
+  })
+
+  it('sends selected evidence, emits the result, and clears the draft after success', async () => {
+    await open({ questionId: 20 })
+    await view.get('textarea').setValue('今晚可以复测。')
+    await view.get('button[aria-label="引用证据"]').trigger('click')
+    await view.get('input[type="checkbox"]').setValue(true)
+    await view.get('button[aria-label="完成引用"]').trigger('click')
+    await view.get('button[type="submit"]').trigger('click')
+    await flushPromises()
+
+    expect(replyInWorkbench).toHaveBeenCalledWith(
+      'jwt-token',
+      {
+        targetConversationId: 4,
+        questionId: 20,
+        content: '今晚可以复测。',
+        citedMessageIds: [803],
+      },
+      'reply-key-test',
+    )
+    expect(view.emitted('sent')?.[0]).toEqual([result])
+    expect((view.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('keeps the same idempotency key and draft for a failed retry', async () => {
+    await open({ questionId: 20 })
+    replyInWorkbench.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(result)
+    await view.get('textarea').setValue('稍后复测。')
+    await view.get('button[type="submit"]').trigger('click')
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toContain('未能发送')
+    await view.get('button[aria-label="重试发送"]').trigger('click')
+    await flushPromises()
+    expect(replyInWorkbench).toHaveBeenNthCalledWith(
+      1,
+      'jwt-token',
+      expect.objectContaining({ content: '稍后复测。' }),
+      'reply-key-test',
+    )
+    expect(replyInWorkbench).toHaveBeenNthCalledWith(
+      2,
+      'jwt-token',
+      expect.objectContaining({ content: '稍后复测。' }),
+      'reply-key-test',
+    )
+  })
+
+  it('preserves separate drafts when switching target conversations', async () => {
+    await open({ questionId: 20 })
+    await view.get('textarea').setValue('发群里的草稿')
+    await view.get('select[aria-label="回复到"]').setValue('5')
+    await view.get('textarea').setValue('发给李敏的草稿')
+    await view.get('select[aria-label="回复到"]').setValue('4')
+    expect((view.get('textarea').element as HTMLTextAreaElement).value).toBe('发群里的草稿')
+    await view.get('select[aria-label="回复到"]').setValue('5')
+    expect((view.get('textarea').element as HTMLTextAreaElement).value).toBe('发给李敏的草稿')
+  })
+
+  it('removes incompatible evidence and explains the cleanup when the target changes', async () => {
+    await open({ questionId: 20 })
+    await view.get('button[aria-label="引用证据"]').trigger('click')
+    await view.get('input[type="checkbox"]').setValue(true)
+    await view.get('button[aria-label="完成引用"]').trigger('click')
+    expect(view.text()).toContain('MA000803')
+
+    await view.get('select[aria-label="回复到"]').setValue('5')
+    expect(view.text()).toContain('已移除 1 条不属于目标会话的引用证据')
+    expect(view.text()).not.toContain('MA000803 测试用户：已复测两所高校。')
+  })
+})

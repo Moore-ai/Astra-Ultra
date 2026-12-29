@@ -152,7 +152,11 @@ watch(
   () => !busy.value && !failure.value && !selectedId.value,
   (empty, _, cleanup) => {
     if (!empty) return
-    const subscription = startChatStream(auth.token, { onEvent: refresh, onReconnect: refresh, onForbidden: deny })
+    const subscription = startChatStream(auth.token, {
+      onEvent: refresh,
+      onReconnect: refresh,
+      onForbidden: deny,
+    })
     cleanup(() => subscription.close())
   },
   { immediate: true },
@@ -267,6 +271,7 @@ function timeLabel(value: string) {
     <ConversationRoom
       v-if="selectedId"
       :id="selectedId"
+      :anchor-id="Number(route.query.mid) || undefined"
       :back-query="pageQuery"
       @updated="refresh"
       @forbidden="deny"
