@@ -171,7 +171,10 @@ function paged<T>(items: T[], pageSize: number) {
 async function installBusinessApi(page: Page) {
   const messages: Record<number, S['Message'][]> = {
     4: [
-      makeMessage(1, colleagueSummary, '大家好，今晚的保障安排已经确认了吗？'),
+      {
+        ...makeMessage(1, colleagueSummary, '大家好，今晚的保障安排已经确认了吗？'),
+        mentions: [{ id: currentSummary.id, name: currentSummary.name }],
+      },
       makeMessage(2, currentSummary, '已确认人员安排，值班期间请留意告警。'),
       makeMessage(3, colleagueSummary, '晚间窗口调整，已同步值班安排。'),
     ],
@@ -272,6 +275,7 @@ async function installBusinessApi(page: Page) {
       if (method === 'POST') {
         const body = request.postDataJSON() as S['SendMessageRequest']
         if ('questionId' in body) unexpected.push(`${method} ${path} sent questionId`)
+        if (body.content.startsWith('@周明')) expect(body.mentionedUserIds).toEqual([colleagueSummary.id])
         messageKeys.push(request.headers()['x-idempotency-key'] ?? '')
         sendAttempts += 1
         if (sendAttempts === 1) return fail(route, 503, 'INTERNAL_ERROR')
@@ -346,7 +350,9 @@ async function capture(page: Page, label: string) {
 }
 
 for (const width of [1440, 1024]) {
-  test(`formal chat SSE triggers incremental REST recovery before reconnect at ${width}px`, async ({ page }) => {
+  test(`formal chat SSE triggers incremental REST recovery before reconnect at ${width}px`, async ({
+    page,
+  }) => {
     await page.setViewportSize({ width, height: 900 })
     const api = await installBusinessApi(page)
     const incoming = makeMessage(4, colleagueSummary, '新消息已通过增量接口送达。')
@@ -369,7 +375,12 @@ for (const width of [1440, 1024]) {
       const after = new URL(route.request().url()).searchParams.get('afterId')
       if (!after) return route.fallback()
       cursors.push(after)
-      const data = { items: [incoming], hasMore: false, nextBeforeId: 4, nextAfterId: 4 } satisfies S['MessagePage']
+      const data = {
+        items: [incoming],
+        hasMore: false,
+        nextBeforeId: 4,
+        nextAfterId: 4,
+      } satisfies S['MessagePage']
       return route.fulfill({ json: ok(data) })
     })
     await page.goto('/login')
@@ -384,7 +395,9 @@ for (const width of [1440, 1024]) {
     await capture(page, 'stream')
   })
 
-  test(`formal chat SSE reconnect backfills pages once and stops on permission loss at ${width}px`, async ({ page }) => {
+  test(`formal chat SSE reconnect backfills pages once and stops on permission loss at ${width}px`, async ({
+    page,
+  }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.clock.install()
     const api = await installBusinessApi(page)
@@ -515,8 +528,18 @@ for (const width of [1440, 1024]) {
     await expect(page).toHaveURL(/\/messages\?cid=4$/)
 
     const editor = page.locator('textarea').first()
-    const content = '已复核，请查收。'
-    await editor.fill(content)
+    await expect(page.locator('#message-1 .mention-label')).toHaveText('@我')
+    await expect(page.locator('.day-divider')).toHaveCount(1)
+    const content = '@周明 已复核，请查收。'
+    await editor.fill('@周')
+    const option = page.getByRole('option', { name: /周明/ })
+    await expect(option).toBeVisible()
+    await expect(editor).toHaveAttribute('aria-activedescendant', (await option.getAttribute('id'))!)
+    await capture(page, 'mention')
+    await editor.press('Enter')
+    await expect(editor).toHaveValue('@周明 ')
+    await editor.press('End')
+    await editor.pressSequentially('已复核，请查收。')
     await editor.press('Control+Enter')
     const composerError = page.locator('.composer-error')
     await expect(composerError).toContainText('发送失败')

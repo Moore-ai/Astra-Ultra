@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, reactive, ref, toRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, toRef, watch } from 'vue'
 import dayjs from 'dayjs'
 import type { components } from '../api/generated'
 import { useAuth } from '../stores/auth'
@@ -36,10 +36,23 @@ const history = reactive(
   }),
 )
 
-function timeLabel(value: string): string {
-  const date = dayjs(value)
-  return date.isSame(dayjs(), 'day') ? date.format('HH:mm') : date.format('MM-DD HH:mm')
-}
+const rows = computed(() => {
+  let previousDay = ''
+  const year = dayjs().year()
+  const viewer = auth.user?.id
+  return history.messages.map((message) => {
+    const date = dayjs(message.sentAt)
+    const day = date.format('YYYY-MM-DD')
+    const separator = day === previousDay ? '' : date.format(date.year() === year ? 'M月D日' : 'YYYY年M月D日')
+    previousDay = day
+    return {
+      message,
+      separator,
+      time: date.format('HH:mm'),
+      mentioned: message.senderId !== viewer && message.mentions?.some((member) => member.id === viewer),
+    }
+  })
+})
 
 function quote(message: Message) {
   emit('quote', message)
@@ -179,48 +192,52 @@ defineExpose({
         <p>还没有消息，发第一条消息开始会话吧。</p>
       </div>
       <template v-else>
-        <article
-          v-for="message in history.messages"
-          :id="`message-${message.id}`"
-          :key="message.id"
-          class="message-row"
-          :class="{
-            mine: message.senderId === auth.user?.id,
-            highlighted: highlighted === message.id,
-            anchor: embedded && anchorId === message.id,
-          }"
-        >
-          <button
-            class="avatar"
-            :aria-label="`查看 ${message.senderName} 的资料`"
-            @click="profile(message.senderId)"
-          >
-            {{ message.senderName.slice(0, 1) }}
-          </button>
-          <div class="message-body">
-            <div class="message-meta">
-              <button class="sender" @click="profile(message.senderId)">{{ message.senderName }}</button>
-              <span v-if="message.senderPosition">{{ message.senderPosition }}</span>
-              <time :datetime="message.sentAt">{{ timeLabel(message.sentAt) }}</time>
-              <span v-if="embedded && anchorId === message.id" class="anchor-label">定位消息</span>
-            </div>
-            <button
-              v-if="message.replyTo?.messageId"
-              class="reply-preview"
-              :title="preview(message)"
-              @click="locate(message.replyTo.messageId)"
-            >
-              ↪ {{ preview(message) }}
-            </button>
-            <p class="message-content">{{ message.content }}</p>
-            <div class="message-actions">
-              <code>{{ message.code }}</code>
-              <button v-if="!readMode" class="quote" @click="quote(message)">
-                {{ embedded ? '引用这句' : '引用' }}
-              </button>
-            </div>
+        <template v-for="{ message, separator, time, mentioned } in rows" :key="message.id">
+          <div v-if="separator" class="day-divider">
+            <time :datetime="message.sentAt">{{ separator }}</time>
           </div>
-        </article>
+          <article
+            :id="`message-${message.id}`"
+            class="message-row"
+            :class="{
+              mine: message.senderId === auth.user?.id,
+              highlighted: highlighted === message.id,
+              anchor: embedded && anchorId === message.id,
+            }"
+          >
+            <button
+              class="avatar"
+              :aria-label="`查看 ${message.senderName} 的资料`"
+              @click="profile(message.senderId)"
+            >
+              {{ message.senderName.slice(0, 1) }}
+            </button>
+            <div class="message-body">
+              <div class="message-meta">
+                <button class="sender" @click="profile(message.senderId)">{{ message.senderName }}</button>
+                <span v-if="message.senderPosition">{{ message.senderPosition }}</span>
+                <time :datetime="message.sentAt">{{ time }}</time>
+                <span v-if="mentioned" class="mention-label">@我</span>
+                <span v-if="embedded && anchorId === message.id" class="anchor-label">定位消息</span>
+              </div>
+              <button
+                v-if="message.replyTo?.messageId"
+                class="reply-preview"
+                :title="preview(message)"
+                @click="locate(message.replyTo.messageId)"
+              >
+                ↪ {{ preview(message) }}
+              </button>
+              <p class="message-content">{{ message.content }}</p>
+              <div class="message-actions">
+                <code>{{ message.code }}</code>
+                <button v-if="!readMode" class="quote" @click="quote(message)">
+                  {{ embedded ? '引用这句' : '引用' }}
+                </button>
+              </div>
+            </div>
+          </article>
+        </template>
       </template>
     </div>
   </section>
@@ -266,6 +283,18 @@ defineExpose({
   background: var(--color-bg-canvas);
   overscroll-behavior: contain;
 }
+.day-divider {
+  text-align: center;
+  margin-bottom: var(--space-12);
+}
+.day-divider time {
+  display: inline-block;
+  background: var(--color-message-date-sep-bg);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-11);
+  padding: var(--space-2) var(--space-10);
+  border-radius: var(--radius-pill);
+}
 .message-row {
   display: flex;
   align-items: flex-start;
@@ -287,10 +316,7 @@ defineExpose({
 .embedded .message-row {
   padding: var(--space-10);
 }
-.embedded .message-meta {
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-}
+.mention-label,
 .anchor-label {
   color: var(--color-text-on-primary-soft);
   background: var(--color-brand-primary-soft);
@@ -319,6 +345,8 @@ defineExpose({
 }
 .message-meta {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: baseline;
   gap: var(--space-6);
   color: var(--color-text-tertiary);

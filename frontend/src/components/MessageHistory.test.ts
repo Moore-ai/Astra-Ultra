@@ -99,6 +99,38 @@ describe('MessageHistory', () => {
     } satisfies Schemas['MessagePage'])
   })
 
+  it('groups local calendar dates across pages and uses recipient IDs for mentions', async () => {
+    const me = { id: user.id, name: user.name }
+    mocks.listMessages.mockResolvedValueOnce({
+      items: [
+        { ...other, sentAt: '2020-01-01T10:00:00', mentions: [me] },
+        { ...mine, sentAt: '2020-01-01T11:00:00', mentions: [me] },
+        { ...other, id: 805, sentAt: '2020-01-02T09:00:00', mentions: [{ ...me, id: 12 }] },
+      ],
+      hasMore: true,
+      nextBeforeId: 803,
+      nextAfterId: null,
+    })
+    const wrapper = mountHistory()
+    await flushPromises()
+    expect(wrapper.findAll('.mention-label')).toHaveLength(1)
+    expect(wrapper.get('#message-803 .mention-label').text()).toBe('@我')
+    mocks.listMessages.mockResolvedValueOnce({
+      items: [{ ...older, sentAt: '2019-12-31T23:30:00' }],
+      hasMore: false,
+      nextBeforeId: 802,
+      nextAfterId: null,
+    })
+    await wrapper.get('.load-older').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.day-divider').map((label) => label.text())).toEqual([
+      '2019年12月31日',
+      '2020年1月1日',
+      '2020年1月2日',
+    ])
+    wrapper.unmount()
+  })
+
   it('renders complete messages and emits quote/profile events', async () => {
     const wrapper = mountHistory()
     await flushPromises()

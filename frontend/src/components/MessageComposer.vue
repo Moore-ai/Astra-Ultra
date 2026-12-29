@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { resumeDraft, startDelivery, type DeliveryAttempt } from '../composables/draftDelivery'
 import type { components } from '../api/generated'
 import { ApiError } from '../api/client'
@@ -44,6 +44,8 @@ const showMentionMenu = ref(false)
 const mentionQuery = ref('')
 const mentionStart = ref<number | null>(null)
 const activeMentionIndex = ref(0)
+const menuId = useId()
+const menu = ref<HTMLElement>()
 const errorMessage = ref('')
 const validationMessage = ref('')
 const sending = ref(false)
@@ -70,6 +72,18 @@ const candidates = computed(() => {
     return `${member.name} ${member.position}`.toLocaleLowerCase().includes(query)
   })
 })
+
+const activeOption = computed(() => {
+  const member = showMentionMenu.value && candidates.value[activeMentionIndex.value]
+  return member ? menuId + '-' + member.id : undefined
+})
+watch(
+  activeOption,
+  () => {
+    menu.value?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
+  },
+  { flush: 'post' },
+)
 
 function snapshot(): DraftState {
   return {
@@ -325,6 +339,9 @@ defineExpose({ focus: () => textarea.value?.focus(), sending })
         <textarea
           ref="textarea"
           aria-label="消息内容"
+          :aria-controls="showMentionMenu ? menuId : undefined"
+          :aria-activedescendant="activeOption"
+          :aria-autocomplete="canMention ? 'list' : undefined"
           :value="content"
           :rows="embedded ? 3 : 2"
           maxlength="2000"
@@ -333,10 +350,19 @@ defineExpose({ focus: () => textarea.value?.focus(), sending })
           @input="onInput"
           @keydown="onKeydown"
         />
-        <div v-if="showMentionMenu" class="mention-menu" role="listbox" aria-label="会话成员">
+        <div
+          v-if="showMentionMenu"
+          ref="menu"
+          :id="menuId"
+          class="mention-menu"
+          role="listbox"
+          aria-label="会话成员"
+        >
           <button
             v-for="(member, index) in candidates"
             :key="member.id"
+            :id="menuId + '-' + member.id"
+            tabindex="-1"
             type="button"
             role="option"
             :aria-selected="index === activeMentionIndex"

@@ -17,7 +17,8 @@
 1. 推荐 Node 24.15+。在 `frontend/` 执行 `npm ci`、`npm run verify`，再以 `npm run dev` 启动。Vite 将 `/api` 代理到 `localhost:8080`。
 2. 使用已获授权的测试账号。业务账号默认进入 `/work`，管理员默认进入 `/admin/users`。直达 `/messages?cid=4` 时将示例数字换成当前账号有权查看的会话 ID。路由守卫控制页面展示，服务端负责最终授权。
 3. 当前标签页用 `sessionStorage` 保存 JWT，刷新时通过 `/api/auth/me` 恢复身份。消息和工作台回复草稿仅在本次登录的页面内存中保留。切换页面后重试相同请求会复用对应草稿的 `X-Idempotency-Key`。整页刷新、退出或关闭标签页后草稿丢失。
-4. 普通聊天发往 `POST /api/conversations/{conversationId}/messages`。从工作台发出的回复使用 `POST /api/workbench/replies`，选择关联问题后再携带 `questionId`。验收时分别检查服务端消息去重、问题状态和审计。没有服务端时应用不会自动切换到测试替身。
+4. 从进展、任务或普通证据打开会话时，弹窗默认进入阅读模式。点击「去回复」会引用定位到的消息。普通消息通过 `POST /api/conversations/{conversationId}/messages` 发送，群聊可提及成员。消息中的「@我」根据服务端返回的成员 ID 显示。
+5. 工作台回复框及从问题来源打开的绑定答复调用 `POST /api/workbench/replies`。绑定答复带 `questionId`，引用原消息时带 `replyToMessageId`。当前契约未为此接口定义 `mentionedUserIds`，绑定答复不提供群聊点名。验收时检查幂等重试、问题状态刷新和审计。没有服务端时应用不会自动切换到测试替身。
 
 ## 目录约定
 
