@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError } from '../api/client'
 import { directoryApi, type UserProfile } from '../api/directory'
@@ -15,10 +15,13 @@ const profile = ref<UserProfile>()
 const busy = ref(false)
 const actionBusy = ref(false)
 const failure = ref('')
+const dialog = ref<HTMLDialogElement>()
+const dismiss = ref<HTMLButtonElement>()
+let trigger: HTMLElement | undefined
 let request: AbortController | undefined
 
 const self = computed(() => profile.value?.id === auth.user?.id)
-const canMessage = computed(() => profile.value?.status === 'ACTIVE' && !self.value)
+const canMessage = computed(() => profile.value?.status === 'ACTIVE' && profile.value.role !== 'ADMIN' && !self.value)
 
 function errorMessage(error: unknown, fallback: string) {
   if (error instanceof ApiError && error.status === 404) return '该成员不存在或不可见。'
@@ -32,6 +35,7 @@ async function load() {
   const signal = request.signal
   const token = auth.token
   profile.value = undefined
+  actionBusy.value = false
   failure.value = ''
   if (!token) {
     failure.value = '登录已过期，请重新登录。'
@@ -50,10 +54,22 @@ async function load() {
   }
 }
 
-watch(() => props.userId, load, { immediate: true })
-onBeforeUnmount(() => request?.abort())
+watch([() => props.userId, () => auth.token], load, { immediate: true })
+onMounted(() => {
+  if (document.activeElement instanceof HTMLElement) trigger = document.activeElement
+  if (dialog.value?.showModal) dialog.value.showModal()
+  else dialog.value?.setAttribute('open','')
+  dismiss.value?.focus()
+})
+onBeforeUnmount(() => {
+  request?.abort()
+  dialog.value?.close?.()
+})
 
 function close() {
+  request?.abort()
+  dialog.value?.close?.()
+  if(trigger?.isConnected) trigger.focus()
   emit('close')
 }
 
@@ -63,7 +79,7 @@ async function openGroup(id: number) {
 }
 
 async function openDirect() {
-  if (!profile.value || !canMessage.value) return
+  if (!profile.value || !canMessage.value || actionBusy.value) return
   const token = auth.token
   if (!token) {
     failure.value = '登录已过期，请重新登录。'
@@ -82,18 +98,17 @@ async function openDirect() {
       failure.value = errorMessage(error, '无法打开单聊，请稍后重试。')
     }
   } finally {
-    actionBusy.value = false
+    if (!signal.aborted) actionBusy.value = false
   }
 }
 </script>
 
 <template>
-  <div class="profile-card" role="dialog" aria-modal="true" aria-labelledby="profile-card-title" @keydown.esc="close">
-    <button class="backdrop" aria-label="关闭资料卡" @click="close" />
+  <dialog ref="dialog" class="profile-card" aria-modal="true" aria-labelledby="profile-card-title" @cancel.prevent="close" @keydown.esc.stop.prevent="close" @click.self="close">
     <section class="dialog" @click.stop>
       <header>
         <h2 id="profile-card-title">人员资料</h2>
-        <button class="icon-button" aria-label="关闭资料卡" @click="close">×</button>
+        <button ref="dismiss" class="icon-button" aria-label="关闭资料卡" @click="close">×</button>
       </header>
 
       <div v-if="busy" class="state" role="status" aria-label="正在加载资料">
@@ -161,24 +176,21 @@ async function openDirect() {
         </footer>
       </template>
     </section>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
 .profile-card {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-index-modal);
-  display: grid;
-  place-items: center;
-  padding: var(--space-20);
+  width: min(var(--size-modal-sm), calc(100% - 40px));
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+  overflow-wrap: anywhere;
 }
-.backdrop {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border-radius: 0;
+.profile-card::backdrop {
   background: var(--color-overlay-mask);
 }
 .dialog {
@@ -349,8 +361,9 @@ footer {
 }
 @media (max-width: 520px) {
   .profile-card {
-    padding: 0;
-    align-items: end;
+    margin-bottom: 0;
+    width: 100%;
+    max-width: 100%;
   }
   .dialog {
     width: 100%;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { conversationName } from '../utils/conversationName'
 import { useRouter } from 'vue-router'
 import { useAuth, roleNames } from '../stores/auth'
 import { ApiError } from '../api/client'
@@ -20,10 +21,17 @@ const props = defineProps<{
   embedded?: boolean
 }>()
 const { summarize } = useAgentEntry()
-const emit = defineEmits<{ updated: []; sent: [message: S['Message']]; forbidden: [] }>()
+const emit = defineEmits<{
+  updated: []
+  sent: [message: S['Message']]
+  forbidden: []
+  name: [id: number, name: string]
+}>()
 const auth = useAuth()
 const router = useRouter()
 const conversation = shallowRef<S['ConversationDetail']>()
+const title = computed(() => (conversation.value ? conversationName(conversation.value, auth.user?.id) : ''))
+watch(title, (name) => emit('name', props.id, name))
 const failure = ref('')
 const info = ref(false)
 const infoButton = ref<HTMLButtonElement>()
@@ -35,6 +43,9 @@ let controller: AbortController | undefined
 
 function deny(scope: 'stream' | 'conversation') {
   conversation.value = undefined
+  delete quotes.value[props.id]
+  info.value = false
+  profile.value = undefined
   failure.value = '当前账号无权查看此会话。'
   if (scope === 'stream') emit('forbidden')
 }
@@ -103,13 +114,13 @@ onBeforeUnmount(() => {
       /></RouterLink>
       <template v-if="conversation">
         <span class="avatar" :class="{ direct: conversation.type === 'DIRECT' }" aria-hidden="true">{{
-          conversation.name.slice(0, 1)
+          title.slice(0, 1)
         }}</span>
-        <h2>{{ conversation.name }}</h2>
+        <h2 :title="title">{{ title }}</h2>
         <small>{{
           conversation.type === 'GROUP' ? '群聊 · ' + conversation.members.length + ' 人' : '单聊'
         }}</small>
-        <button v-if="!embedded" class="agent-entry" @click="summarize(conversation)">
+        <button v-if="!embedded" class="agent-entry" @click="summarize({ ...conversation, name: title })">
           <AppIcon name="spark" />AI 总结
         </button>
         <button

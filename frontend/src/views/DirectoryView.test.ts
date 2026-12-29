@@ -43,14 +43,30 @@ const member = {
   leaderId: 9,
   leaderName: '王主管',
 } satisfies Schemas['UserSummary']
-const disabled = { ...member, id: 8, account: 'U008', name: '停用用户', status: 'DISABLED' } satisfies Schemas['UserSummary']
+const disabled = {
+  ...member,
+  id: 8,
+  account: 'U008',
+  name: '停用用户',
+  status: 'DISABLED',
+} satisfies Schemas['UserSummary']
 const departments = [
   { id: 3, name: '协同中心', sortOrder: 1, memberCount: 2 },
   { id: 4, name: '运维部', sortOrder: 2, memberCount: 0 },
 ] satisfies Schemas['Department'][]
 const users = { items: [member, disabled], page: 1, pageSize: 20, total: 2 } satisfies Schemas['UserPage']
 const groups = {
-  items: [{ id: 4, code: 'C004', type: 'GROUP', name: '服务保障群', memberCount: 3, lastMessage: null, hasMention: false }],
+  items: [
+    {
+      id: 4,
+      code: 'C004',
+      type: 'GROUP',
+      name: '服务保障群',
+      memberCount: 3,
+      lastMessage: null,
+      hasMention: false,
+    },
+  ],
   page: 1,
   pageSize: 20,
   total: 1,
@@ -121,12 +137,62 @@ it('opens a direct conversation from the active member row and navigates to mess
   expect(router.currentRoute.value.fullPath).toBe('/messages?cid=42')
 })
 
+it('discards responses for earlier searches even when cancellation is ignored', async () => {
+  const { view, router } = await mountView()
+  let complete!: (data: Schemas['UserPage']) => void
+  vi.mocked(directoryApi.listDirectoryUsers).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve
+      }),
+  )
+  await router.replace('/directory?q=earlier')
+  await flushPromises()
+  vi.mocked(directoryApi.listDirectoryUsers).mockResolvedValueOnce({ ...users, items: [disabled], total: 1 })
+  await router.replace('/directory?q=latest')
+  await flushPromises()
+  complete(users)
+  await flushPromises()
+  expect(view.find('[data-user-id="7"]').exists()).toBe(false)
+  expect(view.get('input[type=search]').element).toHaveProperty('value', 'latest')
+  expect(view.get('[data-department="all"]').text()).toContain('2')
+})
+
+it('does not navigate for a stale direct request after switching to a different department', async () => {
+  const { view, router } = await mountView()
+  let finish!: () => void
+  vi.mocked(directoryApi.openDirectConversation).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({
+            id: 42,
+            code: 'C042',
+            type: 'DIRECT',
+            name: '',
+            members: [user, member],
+            visibleMessageCount: 0,
+          })
+      }),
+  )
+  await view.get('[data-user-id="7"] [data-action="message"]').trigger('click')
+  await view.get('[data-department="4"]').trigger('click')
+  await flushPromises()
+  finish()
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/directory?dept=4')
+})
+
 it('loads searchable groups when the groups tab is selected', async () => {
   const { view } = await mountView()
 
   await view.get('[data-tab="groups"]').trigger('click')
   await flushPromises()
-  expect(directoryApi.listGroups).toHaveBeenCalledWith('jwt-token', { page: 1, pageSize: 20 }, expect.any(AbortSignal))
+  expect(directoryApi.listGroups).toHaveBeenCalledWith(
+    'jwt-token',
+    { page: 1, pageSize: 20 },
+    expect.any(AbortSignal),
+  )
   expect(view.text()).toContain('服务保障群')
   expect(view.get('[data-group-id="4"] a[data-action="open"]').attributes('href')).toBe('/messages?cid=4')
 })

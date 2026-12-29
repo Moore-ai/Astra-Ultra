@@ -106,9 +106,46 @@ it('opens a direct conversation from an active non-self profile and closes the c
 
   await view.get('button[data-action="message"]').trigger('click')
   await flushPromises()
-  expect(directoryApi.openDirectConversation).toHaveBeenCalledWith('jwt-token', profile.id, expect.any(AbortSignal))
+  expect(directoryApi.openDirectConversation).toHaveBeenCalledWith(
+    'jwt-token',
+    profile.id,
+    expect.any(AbortSignal),
+  )
   expect(route.currentRoute.value.fullPath).toBe('/messages?cid=42')
   expect(view.emitted('close')).toHaveLength(1)
+})
+
+it('restores focus and cancels an in-flight direct action when the profile closes', async () => {
+  const pinia = createPinia()
+  const auth = useAuth(pinia)
+  auth.$patch({ token: 'test', user: currentUser })
+  const route = router()
+  await route.push('/directory')
+  const trigger = document.createElement('button')
+  document.body.append(trigger)
+  trigger.focus()
+  let finish!: () => void
+  vi.mocked(directoryApi.openDirectConversation).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(direct)
+      }),
+  )
+  const view = mount(ProfileCard, {
+    attachTo: document.body,
+    props: { userId: profile.id },
+    global: { plugins: [pinia, route] },
+  })
+  await flushPromises()
+  expect(document.activeElement).toBe(view.get('.icon-button').element)
+  await view.get('[data-action="message"]').trigger('click')
+  await view.get('.icon-button').trigger('click')
+  finish()
+  await flushPromises()
+  expect(document.activeElement).toBe(trigger)
+  expect(route.currentRoute.value.path).toBe('/directory')
+  expect(view.emitted('close')).toHaveLength(1)
+  view.unmount()
 })
 
 it('does not offer a message action for the current user or a disabled account', async () => {
@@ -119,7 +156,10 @@ it('does not offer a message action for the current user or a disabled account',
   const route = router()
   await route.push('/directory')
 
+  vi.mocked(directoryApi.getUserProfile).mockResolvedValueOnce(currentUser)
   const self = mount(ProfileCard, { props: { userId: currentUser.id }, global: { plugins: [pinia, route] } })
+  await flushPromises()
+  expect(self.find('button[data-action="message"]').exists()).toBe(false)
   vi.mocked(directoryApi.getUserProfile).mockResolvedValueOnce({ ...profile, id: 8, status: 'DISABLED' })
   await self.setProps({ userId: 8 })
   await flushPromises()

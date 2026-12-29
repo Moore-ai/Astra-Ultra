@@ -9,6 +9,8 @@ import {
   type WorkbenchReplyResult,
 } from '../api/reply'
 import { useAuth } from '../stores/auth'
+import { conversationDetail } from '../api/conversation'
+import { conversationName } from '../utils/conversationName'
 import { resumeDraft, startDelivery, type DeliveryAttempt } from '../composables/draftDelivery'
 
 type Schemas = components['schemas']
@@ -86,6 +88,11 @@ function conversationById(id: number | undefined): ConversationSummary | undefin
 }
 
 function conversationLabel(conversation: ConversationSummary): string {
+  if (!conversation.name.trim()) {
+    return conversation.id === targetConversationId.value && peerLabel.value
+      ? peerLabel.value + '（单聊 · ' + conversation.code + '）'
+      : conversationName(conversation)
+  }
   return conversation.type === 'GROUP'
     ? `${conversation.name}（群聊 · ${conversation.memberCount} 人）`
     : `${conversation.name}（单聊）`
@@ -156,6 +163,39 @@ const citedEvidence = computed(() => {
 })
 const selectedQuestion = computed(() => questionFor(selectedQuestionId.value))
 const targetConversation = computed(() => conversationById(targetConversationId.value))
+const unnamedDirect = computed(() => {
+  const room = targetConversation.value
+  return room?.type === 'DIRECT' && !room.name.trim() ? room.id : undefined
+})
+const peerLabel = ref('')
+const peerFailure = ref(false)
+const peerRetry = ref(0)
+const targetName = computed(
+  () => peerLabel.value || (targetConversation.value && conversationName(targetConversation.value)),
+)
+const unresolvedPeer = computed(() => unnamedDirect.value !== undefined && !peerLabel.value)
+
+// Only resolve the selected direct room. A list summary may have no name,
+// and its lastMessage sender is not necessarily the recipient.
+watch([unnamedDirect, () => auth.token, peerRetry], async ([id, token], _, cleanup) => {
+  peerLabel.value = ''
+  peerFailure.value = false
+  if (id === undefined || !token) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const room = await conversationDetail(token, id, controller.signal)
+    if (controller.signal.aborted || token !== auth.token || id !== unnamedDirect.value) return
+    const peers = room.members.filter((person) => person.id !== auth.user?.id)
+    if (room.type !== 'DIRECT' || peers.length !== 1 || !peers[0].name.trim()) {
+      peerFailure.value = true
+      return
+    }
+    peerLabel.value = peers[0].name.trim()
+  } catch {
+    if (!controller.signal.aborted && token === auth.token) peerFailure.value = true
+  }
+})
 const controlsDisabled = computed(
   () => sending.value || conversationsLoading.value || conversations.value.length === 0,
 )
@@ -165,6 +205,7 @@ const canSend = computed(() => {
   const conversationId = targetConversationId.value
   return (
     !sending.value &&
+    !unresolvedPeer.value &&
     !conversationsLoading.value &&
     conversationId !== undefined &&
     conversationById(conversationId) !== undefined &&
@@ -340,7 +381,7 @@ function payloadFingerprint(payload: WorkbenchReplyRequest): string {
 async function submit() {
   validationMessage.value = ''
   clearSuccess()
-  if (sending.value || conversationsLoading.value) return
+  if (sending.value || conversationsLoading.value || unresolvedPeer.value) return
 
   const target = targetConversationId.value
   const trimmed = content.value.trim()
@@ -394,7 +435,7 @@ async function submit() {
     const questionText = result.question
       ? ` · 问题 ${result.question.code} 当前为「${questionLabels[result.question.status]}」`
       : ''
-    successMessage.value = `已发送到「${targetConversation.value?.name ?? '目标会话'}」${questionText}`
+    successMessage.value = `已发送到「${targetName.value ?? '目标会话'}」${questionText}`
     successTimer = window.setTimeout(clearSuccess, 6000)
   } catch (error) {
     if (active() && delivery.current()) errorMessage.value = readableFailure(error)
@@ -533,6 +574,10 @@ onBeforeUnmount(() => {
     </p>
     <p v-else class="reply-neutral">普通消息：不会改变任何问题状态。</p>
     <p v-if="questionNotice" class="reply-validation" role="alert">{{ questionNotice }}</p>
+    <p v-if="unresolvedPeer" class="reply-warning" role="status">
+      {{ peerFailure ? '暂时无法确认单聊对象，请重试或选择其他会话。' : '正在确认单聊对象…' }}
+      <button v-if="peerFailure" type="button" @click="peerRetry++">重新确认</button>
+    </p>
     <p v-if="noWritableConversation || conversationsFailure" class="reply-warning" role="status">
       {{ conversationsFailure || '你当前没有可发送消息的会话，仅可查看此事件。' }}
       <button v-if="conversationsFailure" type="button" @click="loadConversations(auth.token)">重试</button>
@@ -580,7 +625,7 @@ onBeforeUnmount(() => {
 
     <div v-if="citationOpen" class="evidence-popover" role="dialog" aria-label="引用证据">
       <strong>引用证据</strong>
-      <small v-if="targetConversation">仅显示属于「{{ targetConversation.name }}」的证据</small>
+      <small v-if="targetName">仅显示属于「{{ targetName }}」的证据</small>
       <small role="status">已选择 {{ citedMessageIds.length }} / 5 条证据</small>
       <label v-for="evidence in citationCandidates" :key="evidence.messageId" class="evidence-option">
         <input
@@ -602,7 +647,7 @@ onBeforeUnmount(() => {
     </div>
 
     <footer class="reply-footer">
-      <span v-if="targetConversation">将以你的身份发送到「{{ targetConversation.name }}」</span>
+      <span v-if="targetName">将以你的身份发送到「{{ targetName }}」</span>
       <span v-else>请选择回复会话</span>
       <button
         v-if="content.trim() || citedMessageIds.length"

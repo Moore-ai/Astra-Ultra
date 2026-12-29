@@ -57,9 +57,15 @@ describe('directory REST API', () => {
     const signal = new AbortController().signal
     await expect(directoryApi.listDepartments('jwt-token', signal)).resolves.toHaveLength(1)
     await expect(
-      directoryApi.listDirectoryUsers('jwt-token', { q: '成员', departmentId: 3, page: 1, pageSize: 20 }, signal),
+      directoryApi.listDirectoryUsers(
+        'jwt-token',
+        { q: '成员', departmentId: 3, page: 1, pageSize: 20 },
+        signal,
+      ),
     ).resolves.toMatchObject({ total: 1 })
-    await expect(directoryApi.listGroups('jwt-token', { q: '群', page: 1, pageSize: 20 }, signal)).resolves.toMatchObject({ total: 0 })
+    await expect(
+      directoryApi.listGroups('jwt-token', { q: '群', page: 1, pageSize: 20 }, signal),
+    ).resolves.toMatchObject({ total: 0 })
     await expect(directoryApi.getUserProfile('jwt-token', 7, signal)).resolves.toEqual(profile)
 
     expect(requests.map((request) => request.url)).toEqual([
@@ -77,14 +83,18 @@ describe('directory REST API', () => {
     let request: Parameters<AxiosAdapter>[0] | undefined
     apiClient.defaults.adapter = async (config) => {
       request = config
-      return response(config, 200, ok({
-        id: 42,
-        code: 'C042',
-        type: 'DIRECT',
-        name: '测试用户',
-        members: [profile],
-        visibleMessageCount: 0,
-      } satisfies Schemas['ConversationDetail']))
+      return response(
+        config,
+        200,
+        ok({
+          id: 42,
+          code: 'C042',
+          type: 'DIRECT',
+          name: '测试用户',
+          members: [profile],
+          visibleMessageCount: 0,
+        } satisfies Schemas['ConversationDetail']),
+      )
     }
 
     await expect(directoryApi.openDirectConversation('jwt-token', 7)).resolves.toMatchObject({ id: 42 })
@@ -99,5 +109,52 @@ describe('directory REST API', () => {
       response(config, 200, ok({ items: [{}], page: 1, pageSize: 20, total: 1 }))
 
     await expect(directoryApi.listDirectoryUsers('jwt-token')).rejects.toMatchObject({ status: 500 })
+  })
+
+  it('does not open another member or an unrelated direct conversation', async () => {
+    apiClient.defaults.adapter = async (config) =>
+      response(
+        config,
+        200,
+        ok(
+          config.url?.includes('/directory/users/')
+            ? profile
+            : {
+                id: 42,
+                code: 'C042',
+                type: 'DIRECT',
+                name: '',
+                members: [profile],
+                visibleMessageCount: 0,
+              },
+        ),
+      )
+    await expect(directoryApi.getUserProfile('test', 9)).rejects.toMatchObject({ status: 500 })
+    await expect(directoryApi.openDirectConversation('test', 9)).rejects.toMatchObject({ status: 500 })
+  })
+
+  it('does not display a direct conversation as a directory group', async () => {
+    apiClient.defaults.adapter = async (config) =>
+      response(
+        config,
+        200,
+        ok({
+          items: [
+            {
+              id: 42,
+              code: 'C042',
+              name: '单聊',
+              type: 'DIRECT',
+              memberCount: 2,
+              hasMention: false,
+              lastMessage: null,
+            },
+          ],
+          page: 1,
+          pageSize: 20,
+          total: 1,
+        }),
+      )
+    await expect(directoryApi.listGroups('test')).rejects.toMatchObject({ status: 500 })
   })
 })

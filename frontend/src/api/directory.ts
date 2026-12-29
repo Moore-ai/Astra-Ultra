@@ -36,7 +36,7 @@ function isUserPage(value: unknown): value is UserPage {
   return (
     isRecord(value) &&
     Array.isArray(value.items) &&
-    value.items.every(isUserSummary) &&
+    value.items.every((user) => isUserSummary(user) && user.id > 0 && user.role !== 'ADMIN') &&
     isInteger(value.page) &&
     value.page >= 1 &&
     isInteger(value.pageSize) &&
@@ -71,7 +71,7 @@ export function listDirectoryUsers(
 export function getUserProfile(token: string, userId: number, signal?: AbortSignal): Promise<UserProfile> {
   return request<UserProfile>(
     { ...config(token, signal), method: 'GET', url: `/directory/users/${userId}` },
-    isUserProfile,
+    (value): value is UserProfile => isUserProfile(value) && value.id === userId && value.role !== 'ADMIN',
   )
 }
 
@@ -82,7 +82,8 @@ export function listGroups(
 ): Promise<ConversationPage> {
   return request<ConversationPage>(
     { ...config(token, signal), method: 'GET', url: '/directory/groups', params: query },
-    isConversationPage,
+    (value): value is ConversationPage =>
+      isConversationPage(value) && value.items.every((group) => group.type === 'GROUP' && group.id > 0),
   )
 }
 
@@ -98,7 +99,13 @@ export function openDirectConversation(
       url: '/conversations/direct',
       data: { userId },
     },
-    (value): value is ConversationDetail => isConversationDetail(value) && value.type === 'DIRECT',
+    (value): value is ConversationDetail =>
+      isConversationDetail(value) &&
+      value.type === 'DIRECT' &&
+      value.id > 0 &&
+      value.members.some(
+        (member) => member.id === userId && member.role !== 'ADMIN' && member.status === 'ACTIVE',
+      ),
   )
 }
 

@@ -8,6 +8,7 @@ import { useAuth } from '../stores/auth'
 import AppIcon from '../components/AppIcon.vue'
 import ConversationRoom from '../components/ConversationRoom.vue'
 import { startChatStream } from '../sse/chat'
+import { conversationName } from '../utils/conversationName'
 
 const auth = useAuth()
 const route = useRoute()
@@ -44,6 +45,20 @@ const result = ref<ConversationPage>()
 const failure = ref('')
 const busy = ref(false)
 const selectedId = ref<number>()
+const selectedName = ref('')
+watch(
+  selectedId,
+  () => {
+    selectedName.value = ''
+  },
+  { flush: 'sync' },
+)
+function updateName(id: number, name: string) {
+  if (id === selectedId.value) selectedName.value = name
+}
+function rowTitle(row: components['schemas']['ConversationSummary']) {
+  return row.id === selectedId.value && selectedName.value ? selectedName.value : conversationName(row)
+}
 function select() {
   if (failure.value) return
   const cid = route.query.cid
@@ -234,11 +249,11 @@ function timeLabel(value: string) {
           @click="router.replace({ path: '/messages', query: { ...pageQuery, cid: entry.id } })"
         >
           <span class="picture" :class="{ direct: entry.type === 'DIRECT' }">{{
-            entry.name.slice(0, 1)
+            rowTitle(entry).slice(0, 1)
           }}</span>
           <span class="summary">
             <span>
-              <strong>{{ entry.name }}</strong>
+              <strong :title="rowTitle(entry)">{{ rowTitle(entry) }}</strong>
               <time v-if="entry.lastMessage" :datetime="entry.lastMessage.sentAt">{{
                 timeLabel(entry.lastMessage.sentAt)
               }}</time>
@@ -274,6 +289,7 @@ function timeLabel(value: string) {
       :anchor-id="Number(route.query.mid) || undefined"
       :back-query="pageQuery"
       @updated="refresh"
+      @name="updateName"
       @forbidden="deny"
       @sent="sent"
     />

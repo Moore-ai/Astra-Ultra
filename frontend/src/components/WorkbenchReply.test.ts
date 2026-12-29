@@ -5,6 +5,9 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { components } from '../api/generated'
 import { useAuth } from '../stores/auth'
 import WorkbenchReply from './WorkbenchReply.vue'
+import { conversationDetail } from '../api/conversation'
+
+vi.mock('../api/conversation', () => ({ conversationDetail: vi.fn() }))
 
 const { conversations, replyInWorkbench, createReplyIdempotencyKey } = vi.hoisted(() => ({
   createReplyIdempotencyKey: vi.fn(() => 'reply-key-test'),
@@ -148,6 +151,37 @@ beforeEach(() => {
 afterEach(() => view?.unmount())
 
 describe('WorkbenchReply', () => {
+  it('resolves the selected unnamed direct recipient before enabling either keyboard or button delivery', async () => {
+    conversations.mockResolvedValue({
+      items: [conversation, { ...direct, name: '' }],
+      total: 2,
+      pageSize: 100,
+      page: 1,
+    })
+    vi.mocked(conversationDetail)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        id: 5,
+        type: 'DIRECT',
+        code: 'C005',
+        name: '',
+        members: [user, { ...user, id: 9, account: 'U009', name: '李敏' } as Schemas['UserSummary']],
+        visibleMessageCount: 0,
+      })
+    await open({ useMockConversationPages: true })
+    expect(conversationDetail).not.toHaveBeenCalled()
+    await view.get('select[aria-label="回复到"]').setValue('5')
+    await flushPromises()
+    await view.get('textarea').setValue('今晚复测')
+    expect(view.get('[type=submit]').attributes('disabled')).toBeDefined()
+    await view.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(replyInWorkbench).not.toHaveBeenCalled()
+    await view.get('.reply-warning button').trigger('click')
+    await flushPromises()
+    expect(conversationDetail).toHaveBeenLastCalledWith('jwt-token', 5, expect.any(AbortSignal))
+    expect(view.get('.reply-footer').text()).toContain('发送到「李敏」')
+    expect(view.get('[type=submit]').attributes('disabled')).toBeUndefined()
+  })
   it('retries across remounts and resets the key on explicit cancellation', async () => {
     const drafts = new Map()
     await open({ questionId: 20 }, drafts)
