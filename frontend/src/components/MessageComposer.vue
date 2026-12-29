@@ -4,6 +4,7 @@ import { resumeDraft, startDelivery, type DeliveryAttempt } from '../composables
 import type { components } from '../api/generated'
 import { ApiError } from '../api/client'
 import { createIdempotencyKey, sendMessage } from '../api/send'
+import { createReplyIdempotencyKey, replyInWorkbench } from '../api/reply'
 import { useAuth } from '../stores/auth'
 
 type Schemas = components['schemas']
@@ -16,12 +17,16 @@ const props = withDefaults(
     conversation: ConversationDetail
     quote?: Message | null
     readonly?: boolean
+    embedded?: boolean
+    questionId?: number
   }>(),
   { quote: null, readonly: false },
 )
 
 const emit = defineEmits<{
   sent: [message: Message]
+  answered: [question: Schemas['QuestionRef'] | undefined]
+  forbidden: []
   clearQuote: []
 }>()
 
@@ -48,7 +53,15 @@ onBeforeUnmount(() => {
   disposed = true
 })
 
-const draftKey = computed(() => `${auth.user?.id ?? 'anonymous'}:${props.conversation.id}`)
+const draftKey = computed(() =>
+  [
+    auth.user?.id ?? 'anonymous',
+    props.conversation.id,
+    props.embedded ? 'popup' : 'room',
+    props.questionId ?? 'ordinary',
+  ].join(':'),
+)
+const canMention = computed(() => !props.questionId && props.conversation.type === 'GROUP')
 const candidates = computed(() => {
   const query = mentionQuery.value.trim().toLocaleLowerCase()
   return props.conversation.members.filter((member) => {
@@ -84,10 +97,11 @@ function restoreDraft() {
   activeMentionIndex.value = 0
 }
 
-watch([() => props.conversation.id, () => auth.user?.id], restoreDraft, { immediate: true })
+watch(draftKey, restoreDraft, { immediate: true })
 watch([content, mentionedUserIds], persistDraft, { deep: true })
 
 function updateMentionMenu() {
+  if (!canMention.value) return
   const cursor = textarea.value?.selectionStart ?? content.value.length
   const beforeCursor = content.value.slice(0, cursor)
   const match = beforeCursor.match(/(^|\s)@([^\s@]*)$/u)
@@ -186,6 +200,8 @@ function removeQuote() {
 
 function readableFailure(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.status === 400) return '发送失败，请检查内容、引用消息和所选成员。'
+    if (error.status === 404) return '发送失败，请检查关联问题和会话是否仍可访问。'
     if (error.status === 403) return '发送失败，当前账号不能在该会话发送消息。'
     if (error.status === 409) return '发送失败，消息参数已变化，请检查后重试。'
     if (error.status === 401) return '发送失败，登录状态已过期。'
@@ -228,7 +244,8 @@ async function submit() {
     return
   }
 
-  const mentionIds = currentMentionIds(trimmed)
+  const questionId = props.questionId
+  const mentionIds = canMention.value ? currentMentionIds(trimmed) : []
   const payload: SendMessageRequest = {
     content: trimmed,
     ...(props.quote ? { replyToMessageId: props.quote.id } : {}),
@@ -236,27 +253,55 @@ async function submit() {
   }
   const scope = draftKey.value
   const token = auth.token
-  const delivery = startDelivery(drafts, scope, snapshot(), messageFingerprint(payload), createIdempotencyKey)
+  const delivery = startDelivery(
+    drafts,
+    scope,
+    snapshot(),
+    messageFingerprint(payload),
+    questionId ? createReplyIdempotencyKey : createIdempotencyKey,
+  )
   const active = () => !disposed && token === auth.token && scope === draftKey.value
 
   sending.value = true
   showMentionMenu.value = false
   errorMessage.value = ''
   try {
-    const result = await sendMessage(token, props.conversation.id, payload, delivery.key)
+    // A bound reply must be atomic with updating the question. The chat
+    // endpoint accepts ordinary messages only.
+    const result: Schemas['WorkbenchReplyResult'] = questionId
+      ? await replyInWorkbench(
+          token,
+          {
+            targetConversationId: props.conversation.id,
+            questionId,
+            content: payload.content,
+            replyToMessageId: payload.replyToMessageId,
+          },
+          delivery.key,
+        )
+      : await sendMessage(token, props.conversation.id, payload, delivery.key)
     if (!delivery.current()) return
     drafts.delete(scope)
     if (!active()) return
     emit('sent', result.message)
+    if (questionId) emit('answered', result.question)
     content.value = ''
     mentionedUserIds.value = []
     if (props.quote?.id === payload.replyToMessageId) emit('clearQuote')
   } catch (error) {
-    if (active() && delivery.current()) errorMessage.value = readableFailure(error)
+    if (!active() || !delivery.current()) return
+    // Core hides a non-member's conversation behind NOT_FOUND. A workbench
+    // reply may instead refer to a missing question, so it is not conclusive.
+    if (!questionId && error instanceof ApiError && [403, 404].includes(error.status)) {
+      emit('forbidden')
+      return
+    }
+    errorMessage.value = readableFailure(error)
   } finally {
     sending.value = false
   }
 }
+defineExpose({ focus: () => textarea.value?.focus(), sending })
 </script>
 
 <template>
@@ -281,9 +326,9 @@ async function submit() {
           ref="textarea"
           aria-label="消息内容"
           :value="content"
-          rows="2"
+          :rows="embedded ? 3 : 2"
           maxlength="2000"
-          placeholder="输入消息，Ctrl + Enter 发送…"
+          :placeholder="embedded ? '输入回复内容，Ctrl + Enter 发送' : '输入消息，Ctrl + Enter 发送…'"
           :disabled="sending"
           @input="onInput"
           @keydown="onKeydown"
@@ -308,6 +353,7 @@ async function submit() {
       </div>
       <div class="composer-actions">
         <button
+          v-if="canMention"
           type="button"
           class="mention-button"
           aria-label="提及成员"
@@ -317,7 +363,12 @@ async function submit() {
         >
           @
         </button>
-        <button type="button" class="primary send-button" :disabled="sending" @click="submit">
+        <button
+          type="button"
+          class="primary send-button"
+          :disabled="sending || (embedded && !content.trim())"
+          @click="submit"
+        >
           {{ sending ? '发送中…' : '发送' }}
         </button>
       </div>

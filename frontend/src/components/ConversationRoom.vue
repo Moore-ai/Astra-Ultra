@@ -19,6 +19,7 @@ const props = defineProps<{
   backQuery: Record<string, string | number>
   anchorId?: number
   embedded?: boolean
+  question?: Pick<S['Question'], 'id' | 'code'>
 }>()
 const { summarize } = useAgentEntry()
 const emit = defineEmits<{
@@ -26,6 +27,7 @@ const emit = defineEmits<{
   sent: [message: S['Message']]
   forbidden: []
   name: [id: number, name: string]
+  answered: []
 }>()
 const auth = useAuth()
 const router = useRouter()
@@ -37,13 +39,61 @@ const info = ref(false)
 const infoButton = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const profile = ref<number>()
-const history = ref<{ append: (message: S['Message']) => void }>()
-const quotes = inject('messageQuotes', ref<Record<number, S['Message']>>({}))
+const history = ref<InstanceType<typeof MessageHistory>>()
+const composer = ref<InstanceType<typeof MessageComposer>>()
+const quotes = inject('messageQuotes', ref<Record<string, S['Message'] | null>>({}))
+const drafts = inject<Map<string, unknown>>('messageDrafts', new Map())
+const quoteKey = computed(() =>
+  [auth.user?.id, props.id, props.embedded ? 'popup' : 'room', props.question?.id ?? 'ordinary'].join(':'),
+)
+const replying = ref(false)
+const restricted = ref(false)
+const sending = computed(() => !!composer.value?.sending)
+defineExpose({ sending })
+const readMode = computed(() => props.embedded && !replying.value)
+const anchor = computed(() => (props.anchorId ? history.value?.find(props.anchorId) : undefined))
+const replyButton = ref<HTMLButtonElement>()
+const notice = ref('')
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
+function announce(text: string) {
+  clearTimeout(noticeTimer)
+  notice.value = text
+  noticeTimer = setTimeout(() => {
+    notice.value = ''
+  }, 6000)
+}
+async function beginReply() {
+  if (!conversation.value || (props.anchorId && !anchor.value)) return
+  if (!(quoteKey.value in quotes.value) && anchor.value) quotes.value[quoteKey.value] = anchor.value
+  replying.value = true
+  notice.value = ''
+  await nextTick()
+  composer.value?.focus()
+}
+async function read() {
+  if (composer.value?.sending) return
+  replying.value = false
+  await nextTick()
+  replyButton.value?.focus()
+}
+function answered(question?: S['QuestionRef']) {
+  announce(
+    question?.status === 'REPLIED'
+      ? '已答复，问题 ' + question.code + ' 已标记为「已回复 · 待确认」'
+      : '答复已发送',
+  )
+  emit('answered')
+}
 let controller: AbortController | undefined
 
 function deny(scope: 'stream' | 'conversation') {
   conversation.value = undefined
-  delete quotes.value[props.id]
+  restricted.value = true
+  const prefix = scope === 'stream' ? `${auth.user?.id}:` : `${auth.user?.id}:${props.id}:`
+  for (const key of Object.keys(quotes.value)) {
+    if (key.startsWith(prefix)) delete quotes.value[key]
+  }
+  replying.value = false
   info.value = false
   profile.value = undefined
   failure.value = '当前账号无权查看此会话。'
@@ -51,6 +101,9 @@ function deny(scope: 'stream' | 'conversation') {
 }
 
 async function load() {
+  replying.value = false
+  restricted.value = false
+  notice.value = ''
   controller?.abort()
   controller = new AbortController()
   const { signal } = controller
@@ -68,7 +121,8 @@ async function load() {
     if (status === 401) {
       auth.clear()
       await router.replace({ name: 'login', query: { reason: 'expired' } })
-    } else failure.value = [403, 404].includes(status) ? '该会话不存在或你无权查看' : '会话信息加载失败'
+    } else if ([403, 404].includes(status)) deny('conversation')
+    else failure.value = '会话信息加载失败'
   }
 }
 watch(() => props.id, load, { immediate: true })
@@ -92,12 +146,16 @@ function outside(e: Event) {
     void toggle()
 }
 function sent(message: S['Message']) {
-  if (message.conversationId === props.id) history.value?.append(message)
+  if (message.conversationId !== props.id) return
+  history.value?.append(message, props.embedded)
+  if (props.embedded && !props.question) announce('消息已发送')
   emit('sent', message)
 }
 onMounted(() => document.addEventListener('click', outside))
 onBeforeUnmount(() => {
   controller?.abort()
+  clearTimeout(noticeTimer)
+  if (props.embedded && !drafts.has(quoteKey.value)) delete quotes.value[quoteKey.value]
   document.removeEventListener('click', outside)
 })
 </script>
@@ -120,6 +178,9 @@ onBeforeUnmount(() => {
         <small>{{
           conversation.type === 'GROUP' ? '群聊 · ' + conversation.members.length + ' 人' : '单聊'
         }}</small>
+        <small v-if="embedded && auth.user" class="viewer">
+          {{ auth.user.name }} · {{ roleNames[auth.user.role] }}
+        </small>
         <button v-if="!embedded" class="agent-entry" @click="summarize({ ...conversation, name: title })">
           <AppIcon name="spark" />AI 总结
         </button>
@@ -135,7 +196,11 @@ onBeforeUnmount(() => {
       </template>
       <h2 v-else>会话</h2>
     </header>
-    <div v-if="failure" role="alert" class="center-state">
+    <div v-if="restricted && embedded" role="alert" class="restricted">
+      <strong>无权查看该会话</strong>
+      <p>你已不是该会话成员，或会话不存在。原消息内容不会显示。</p>
+    </div>
+    <div v-else-if="failure" role="alert" class="center-state">
       <AppIcon name="alert" class="state-icon" />
       <p>{{ failure }}</p>
       <button class="secondary" @click="load">重试</button>
@@ -146,16 +211,43 @@ onBeforeUnmount(() => {
         ref="history"
         :conversation-id="id"
         :anchor-id="anchorId"
-        @quote="quotes[id] = $event"
+        :read-mode="readMode"
+        :embedded="embedded"
+        @quote="quotes[quoteKey] = $event"
         @profile="profile = $event"
         @updated="emit('updated')"
         @forbidden="deny"
       />
+      <div v-if="embedded" class="mode-bar" :class="{ bound: question && replying }">
+        <div>
+          <strong v-if="question">问题 {{ question.code }}</strong>
+          <span v-if="readMode">阅读模式 · 只查看，不会发出任何消息</span>
+          <span v-else-if="question">发往「{{ title }}」，发送后该问题将标记为「已回复 · 待确认」。</span>
+          <span v-else>发往「{{ title }}」，普通消息不会改变问题状态。</span>
+        </div>
+        <button
+          v-if="readMode"
+          ref="replyButton"
+          class="primary"
+          :disabled="!!anchorId && !anchor"
+          @click="beginReply"
+        >
+          去回复
+        </button>
+        <button v-else class="secondary" :disabled="composer?.sending" @click="read">返回阅读</button>
+      </div>
+      <p v-if="notice" role="status" class="delivery-notice">{{ notice }}</p>
       <MessageComposer
-        :key="id"
+        v-if="!readMode"
+        :key="quoteKey"
+        ref="composer"
         :conversation="conversation"
-        :quote="quotes[id] ?? null"
-        @clear-quote="delete quotes[id]"
+        :embedded="embedded"
+        :question-id="question?.id"
+        :quote="quotes[quoteKey] ?? null"
+        @clear-quote="quotes[quoteKey] = null"
+        @forbidden="deny('conversation')"
+        @answered="answered"
         @sent="sent"
       />
       <div
@@ -164,7 +256,7 @@ onBeforeUnmount(() => {
         tabindex="-1"
         role="dialog"
         aria-label="会话成员与事项"
-        @keydown.esc.stop="toggle"
+        @keydown.esc.stop.prevent="toggle"
       >
         <div class="title">
           <h2>会话信息</h2>
@@ -196,6 +288,51 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.restricted {
+  margin: auto var(--space-20);
+  padding: var(--space-14);
+  border: 1px dashed var(--color-status-danger-base);
+  background: var(--color-status-danger-soft);
+  border-radius: var(--radius-md);
+  color: var(--color-status-danger-base);
+}
+.restricted p {
+  margin: var(--space-6) 0 0;
+  color: inherit;
+}
+header .viewer {
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mode-bar.bound {
+  color: var(--color-text-on-primary-soft);
+  background: var(--color-brand-primary-soft);
+}
+.mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  border-top: 1px solid var(--color-border-default);
+  padding: var(--space-10) var(--space-16);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-12-5);
+  overflow-wrap: anywhere;
+}
+.mode-bar strong {
+  color: var(--color-text-on-primary-soft);
+  margin-right: var(--space-8);
+}
+.mode-bar button {
+  flex: none;
+}
+.delivery-notice {
+  padding: var(--space-8) var(--space-16);
+  color: var(--color-status-ok-base);
+  background: var(--color-status-ok-soft);
+}
 .avatar {
   display: grid;
   place-items: center;

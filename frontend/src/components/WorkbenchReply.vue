@@ -25,6 +25,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   sent: [result: WorkbenchReplyResult]
+  view: [conversationId: number, messageId: number, questionId?: number]
   select: [questionId: number | undefined]
 }>()
 
@@ -59,6 +60,7 @@ const questionNotice = ref('')
 const validationMessage = ref('')
 const errorMessage = ref('')
 const successMessage = ref('')
+const sentTarget = ref<{ conversationId: number; messageId: number; questionId?: number }>()
 const sending = ref(false)
 const textarea = ref<HTMLTextAreaElement>()
 const activeDraftKey = ref('')
@@ -218,6 +220,7 @@ const noWritableConversation = computed(() => !conversationsLoading.value && con
 
 function clearSuccess() {
   successMessage.value = ''
+  sentTarget.value = undefined
   if (successTimer !== undefined) {
     window.clearTimeout(successTimer)
     successTimer = undefined
@@ -430,6 +433,11 @@ async function submit() {
     drafts.delete(scope)
     if (!active()) return
     emit('sent', result)
+    sentTarget.value = {
+      conversationId: result.message.conversationId,
+      messageId: result.message.id,
+      questionId: payload.questionId ?? undefined,
+    }
     content.value = ''
     citedMessageIds.value = []
     const questionText = result.question
@@ -523,7 +531,16 @@ onBeforeUnmount(() => {
       <h2>回复与协作</h2>
     </header>
 
-    <p v-if="successMessage" class="reply-success" role="status">{{ successMessage }}</p>
+    <div v-if="successMessage && sentTarget" class="reply-success" role="status">
+      <span>{{ successMessage }}</span>
+      <button
+        type="button"
+        @click="emit('view', sentTarget.conversationId, sentTarget.messageId, sentTarget.questionId)"
+      >
+        查看会话
+      </button>
+      <button type="button" aria-label="关闭发送提示" @click="clearSuccess">×</button>
+    </div>
     <div v-if="errorMessage" class="reply-error" role="alert">
       <span>{{ errorMessage }}</span>
       <button type="button" aria-label="重试发送" :disabled="sending" @click="submit">重试</button>
@@ -747,8 +764,20 @@ textarea:disabled {
   color: var(--color-status-warn-base);
 }
 .reply-success {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
   background: var(--color-status-ok-soft);
   color: var(--color-status-ok-base);
+}
+.reply-success span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.reply-success button {
+  color: inherit;
+  text-decoration: underline;
+  flex: none;
 }
 .reply-error,
 .reply-validation {

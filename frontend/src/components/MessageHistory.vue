@@ -7,7 +7,12 @@ import { useHistory } from '../composables/useHistory'
 
 type Message = components['schemas']['Message']
 
-const props = defineProps<{ conversationId: number; anchorId?: number }>()
+const props = defineProps<{
+  conversationId: number
+  anchorId?: number
+  readMode?: boolean
+  embedded?: boolean
+}>()
 const emit = defineEmits<{
   quote: [message: Message]
   profile: [userId: number]
@@ -91,11 +96,12 @@ function scrollToBottom() {
   if (element) element.scrollTop = element.scrollHeight
 }
 
-function append(message: Message) {
+function append(message: Message, reveal = false) {
   const element = scrollBox.value
   const wasNearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 96
   history.append(message)
-  if (wasNearBottom) void nextTick(scrollToBottom)
+  if (reveal) void locate(message.id)
+  else if (wasNearBottom) void nextTick(scrollToBottom)
 }
 
 watch(
@@ -138,11 +144,15 @@ onBeforeUnmount(() => {
   locateSequence += 1
   if (highlightTimer !== undefined) clearTimeout(highlightTimer)
 })
-defineExpose({ append })
+defineExpose({
+  append,
+  find: (id: number) =>
+    history.messages.find((row) => row.id === id && row.conversationId === props.conversationId),
+})
 </script>
 
 <template>
-  <section class="message-history" aria-label="消息历史">
+  <section class="message-history" :class="{ embedded }" aria-label="消息历史">
     <div class="history-toolbar">
       <button class="load-older" :disabled="!history.hasOlder || history.loadingOlder" @click="loadOlder">
         {{ history.loadingOlder ? '加载中…' : history.hasOlder ? '加载更早消息' : '已显示全部消息' }}
@@ -174,7 +184,11 @@ defineExpose({ append })
           :id="`message-${message.id}`"
           :key="message.id"
           class="message-row"
-          :class="{ mine: message.senderId === auth.user?.id, highlighted: highlighted === message.id }"
+          :class="{
+            mine: message.senderId === auth.user?.id,
+            highlighted: highlighted === message.id,
+            anchor: embedded && anchorId === message.id,
+          }"
         >
           <button
             class="avatar"
@@ -188,6 +202,7 @@ defineExpose({ append })
               <button class="sender" @click="profile(message.senderId)">{{ message.senderName }}</button>
               <span v-if="message.senderPosition">{{ message.senderPosition }}</span>
               <time :datetime="message.sentAt">{{ timeLabel(message.sentAt) }}</time>
+              <span v-if="embedded && anchorId === message.id" class="anchor-label">定位消息</span>
             </div>
             <button
               v-if="message.replyTo?.messageId"
@@ -200,7 +215,9 @@ defineExpose({ append })
             <p class="message-content">{{ message.content }}</p>
             <div class="message-actions">
               <code>{{ message.code }}</code>
-              <button class="quote" @click="quote(message)">引用</button>
+              <button v-if="!readMode" class="quote" @click="quote(message)">
+                {{ embedded ? '引用这句' : '引用' }}
+              </button>
             </div>
           </div>
         </article>
@@ -261,10 +278,26 @@ defineExpose({ append })
   margin-left: auto;
   flex-direction: row-reverse;
 }
+.message-row.anchor,
 .message-row.highlighted {
   background: var(--color-message-anchor-bg);
   border-radius: var(--radius-md);
   box-shadow: inset 3px 0 0 var(--color-brand-primary);
+}
+.embedded .message-row {
+  padding: var(--space-10);
+}
+.embedded .message-meta {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.anchor-label {
+  color: var(--color-text-on-primary-soft);
+  background: var(--color-brand-primary-soft);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-6);
+}
+.message-row.highlighted {
   animation: message-highlight 1.2s ease-out;
 }
 .avatar {
@@ -338,6 +371,7 @@ defineExpose({ append })
   min-height: 24px;
   opacity: 0;
 }
+.embedded .message-actions,
 .message-row:hover .message-actions,
 .message-row:focus-within .message-actions {
   opacity: 1;

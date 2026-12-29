@@ -1,22 +1,26 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import ConversationRoom from './ConversationRoom.vue'
+import type { components } from '../api/generated'
 
 const props = withDefaults(
   defineProps<{
     id: number
     anchorId?: number
+    question?: Pick<components['schemas']['Question'], 'id' | 'code'>
     backQuery?: Record<string, string | number>
   }>(),
   { backQuery: () => ({}) },
 )
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; answered: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const closeButton = ref<HTMLButtonElement>()
+const room = ref<InstanceType<typeof ConversationRoom>>()
 let previousFocus: Element | null = null
 
 function close() {
+  if (room.value?.sending) return
   const element = dialog.value
   if (element?.open) {
     try {
@@ -27,6 +31,12 @@ function close() {
   }
   if (previousFocus instanceof HTMLElement) previousFocus.focus()
   emit('close')
+}
+
+function escape(event: KeyboardEvent) {
+  if (event.defaultPrevented) return
+  event.preventDefault()
+  close()
 }
 
 function onDialogClick(event: MouseEvent) {
@@ -58,13 +68,29 @@ onBeforeUnmount(() => {
     class="source-chat"
     aria-label="会话弹窗"
     @cancel.prevent="close"
-    @keydown.esc.prevent="close"
+    @keydown.esc.stop="escape"
     @click="onDialogClick"
   >
     <section class="dialog-card" @click.stop>
-      <ConversationRoom embedded :id="props.id" :back-query="props.backQuery" :anchor-id="props.anchorId" />
+      <ConversationRoom
+        ref="room"
+        embedded
+        :id="props.id"
+        :back-query="props.backQuery"
+        :anchor-id="props.anchorId"
+        :question="props.question"
+        @answered="emit('answered')"
+      />
       <footer>
-        <button ref="closeButton" class="secondary" aria-label="关闭会话窗" @click="close">关闭</button>
+        <button
+          ref="closeButton"
+          class="secondary"
+          aria-label="关闭会话窗"
+          :disabled="room?.sending"
+          @click="close"
+        >
+          关闭
+        </button>
       </footer>
     </section>
   </dialog>

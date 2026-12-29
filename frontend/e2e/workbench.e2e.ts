@@ -56,6 +56,17 @@ for (const width of [1440, 1024]) {
     const todoWrites: Array<{ text: string; dueDate: string | null }> = []
     let deleteAttempts = 0
     const keys: string[] = []
+    const popupKeys: string[] = []
+    let releaseDeniedSend!: () => void
+    const deniedSend = new Promise<void>((resolve) => {
+      releaseDeniedSend = resolve
+    })
+    const popupMessages: S['Message'][] = [anchor]
+    function posted(id: number, content: string) {
+      const message = { ...anchor, id, code: 'MA000' + id, senderId: user.id, senderName: user.name, content }
+      popupMessages.push(message)
+      return message
+    }
     const question: S['Question'] = {
       id: 7,
       eventId: 11,
@@ -146,8 +157,18 @@ for (const width of [1440, 1024]) {
         return ok({ conversation, anchor, before: [], after: [] } satisfies S['MessageContext'])
       if (path === '/api/conversations/4')
         return ok({ ...conversation, members: [user], visibleMessageCount: 1 })
-      if (path === '/api/conversations/4/messages')
-        return ok({ items: [anchor], hasMore: false, nextBeforeId: null, nextAfterId: null })
+      if (path === '/api/conversations/4/messages') {
+        if (req.method() === 'POST') {
+          if (req.postDataJSON().content === '权限变更后不应送达。') {
+            expect(req.postDataJSON().replyToMessageId).toBe(803)
+            await deniedSend
+            return fail(404, 'NOT_FOUND')
+          }
+          expect(req.postDataJSON()).toEqual({ content: '我已看到通知。', replyToMessageId: 803 })
+          return ok({ message: posted(805, '我已看到通知。'), deduplicated: false })
+        }
+        return ok({ items: popupMessages, hasMore: false, nextBeforeId: null, nextAfterId: null })
+      }
       if (path === '/api/chat/stream')
         return route.fulfill({ contentType: 'text/event-stream', body: ': heartbeat\n\n' })
       if (path === '/api/workbench/tasks/31/personal-todo') {
@@ -174,6 +195,23 @@ for (const width of [1440, 1024]) {
       }
       if (path === '/api/workbench/replies') {
         const body = req.postDataJSON()
+        if (body.replyToMessageId === 803) {
+          expect(body).toEqual({
+            targetConversationId: 4,
+            questionId: 7,
+            content: '施工窗口已确认。',
+            replyToMessageId: 803,
+          })
+          const key = req.headers()['x-idempotency-key']
+          expect(key).toBeTruthy()
+          popupKeys.push(key)
+          if (popupKeys.length === 1) return fail(503, 'INTERNAL_ERROR')
+          return ok({
+            message: posted(806, body.content),
+            deduplicated: false,
+            question: { id: 7, eventId: 11, status: 'REPLIED', code: question.code, title: question.title },
+          } satisfies S['WorkbenchReplyResult'])
+        }
         expect(body).toMatchObject({
           targetConversationId: 4,
           questionId: 7,
@@ -195,14 +233,7 @@ for (const width of [1440, 1024]) {
           },
         ]
         return ok({
-          message: {
-            ...anchor,
-            id: 804,
-            code: 'MA000804',
-            senderId: 8,
-            senderName: user.name,
-            content: body.content,
-          },
+          message: posted(804, body.content),
           deduplicated: false,
           question: { id: 7, eventId: 11, status: 'REPLIED', code: question.code, title: question.title },
         } satisfies S['WorkbenchReplyResult'])
@@ -252,6 +283,12 @@ for (const width of [1440, 1024]) {
     await page.getByRole('button', { name: '打开会话' }).click()
     const chat = page.getByRole('dialog', { name: '会话弹窗' })
     await expect(chat.getByText(anchor.content, { exact: true })).toBeVisible()
+    const startReply = chat.getByRole('button', { name: '去回复' })
+    const composer = chat.getByRole('textbox', { name: '消息内容' })
+    await expect(composer).toHaveCount(0)
+    await expect(startReply).toBeEnabled()
+    await expect(chat.locator('#message-803 .anchor-label')).toHaveText('定位消息')
+    await snap('chat-read')
     await expect(page).toHaveURL(/\/work\/event\/11\?/)
     await page.keyboard.press('Escape')
     await expect(chat).toHaveCount(0)
@@ -289,6 +326,71 @@ for (const width of [1440, 1024]) {
     await expect(page.locator('.question .REPLIED')).toBeVisible()
     expect(keys).toHaveLength(2)
     expect(keys[0]).toBe(keys[1])
+    await page.getByRole('button', { name: '查看会话' }).click()
+    await expect(chat.locator('#message-804')).toContainText('可以按计划复测。')
+    await expect(chat.locator('.mode-bar')).toContainText('问题 Q-007')
+    await page.keyboard.press('Escape')
+    await expect(chat).toHaveCount(0)
+
+    await page.locator('button[title="MA000803"]').first().click()
+    await page.getByRole('button', { name: '打开会话' }).click()
+    await expect(startReply).toBeEnabled()
+    await startReply.press('Enter')
+    await expect(composer).toBeFocused()
+    await expect(chat.locator('.mode-bar')).toContainText('普通消息不会改变问题状态')
+    await expect(chat.locator('.quote-bar')).toContainText(anchor.content)
+    await composer.fill('我已看到通知。')
+    await chat.getByRole('button', { name: '返回阅读' }).click()
+    await expect(startReply).toBeFocused()
+    await expect(composer).toHaveCount(0)
+    await startReply.press('Enter')
+    await expect(composer).toHaveValue('我已看到通知。')
+    await composer.press('Control+Enter')
+    await expect(chat.locator('#message-805')).toContainText('我已看到通知。')
+    await page.keyboard.press('Escape')
+    await expect(chat).toHaveCount(0)
+
+    await page.locator('.question .cite').first().click()
+    await page.getByRole('button', { name: '打开会话' }).click()
+    await startReply.click()
+    await expect(chat.locator('.mode-bar')).toContainText('问题 Q-007')
+    await expect(chat.getByRole('button', { name: '提及成员' })).toHaveCount(0)
+    await expect(chat.locator('.quote-bar')).toContainText(anchor.content)
+    await composer.fill('施工窗口已确认。')
+    await snap('chat-reply')
+    await composer.press('Control+Enter')
+    await expect(chat.getByRole('alert')).toContainText('发送失败')
+    await expect(composer).toHaveValue('施工窗口已确认。')
+    await snap('chat-retry')
+    await chat.getByRole('button', { name: '重试', exact: true }).click()
+    await expect(chat.locator('#message-806')).toContainText('施工窗口已确认。')
+    await expect(chat.locator('.delivery-notice')).toContainText('已回复 · 待确认')
+    await expect(composer).toHaveValue('')
+    await snap('chat-answered')
+    expect(popupKeys).toEqual([popupKeys[0], popupKeys[0]])
+    expect(popupKeys[0]).not.toBe(keys[0])
+    expect(popupMessages.map((message) => message.id)).toEqual([803, 804, 805, 806])
+    await page.keyboard.press('Escape')
+    await expect(chat).toHaveCount(0)
+    await page.locator('button[title="MA000803"]').first().click()
+    await page.getByRole('button', { name: '打开会话' }).click()
+    await startReply.click()
+    await expect(composer).toHaveValue('')
+    await composer.fill('权限变更后不应送达。')
+    await composer.press('Control+Enter')
+    try {
+      await expect(chat.getByRole('button', { name: '关闭会话窗' })).toBeDisabled()
+      await page.keyboard.press('Escape')
+      await expect(chat).toBeVisible()
+    } finally {
+      releaseDeniedSend()
+    }
+    await expect(chat.getByRole('alert')).toContainText('无权查看该会话')
+    await expect(chat.locator('article, textarea, .quote-bar')).toHaveCount(0)
+    await expect(chat.getByRole('button')).toHaveCount(1)
+    await snap('chat-restricted')
+    await page.keyboard.press('Escape')
+    await expect(chat).toHaveCount(0)
     await page.getByRole('link', { name: '返回列表' }).click()
     await expect(row).toBeVisible()
     await expect(page.locator('input[type=search]')).toHaveValue('园区')

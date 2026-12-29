@@ -6,13 +6,18 @@ import type { components } from '../api/generated'
 import MessageComposer from './MessageComposer.vue'
 import { useAuth } from '../stores/auth'
 
-const { sendMessage, createIdempotencyKey } = vi.hoisted(() => ({
+const { sendMessage, createIdempotencyKey, replyInWorkbench } = vi.hoisted(() => ({
   sendMessage: vi.fn(),
+  replyInWorkbench: vi.fn(),
   createIdempotencyKey: vi.fn(() => 'generated-key'),
 }))
 vi.mock('../api/send', () => ({
   sendMessage,
   createIdempotencyKey,
+}))
+vi.mock('../api/reply', () => ({
+  replyInWorkbench,
+  createReplyIdempotencyKey: () => 'bound-key',
 }))
 
 type Schemas = components['schemas']
@@ -71,7 +76,12 @@ const sent = {
 } satisfies Schemas['Message']
 
 function mountComposer(
-  props: { conversation?: Schemas['ConversationDetail']; quote?: Schemas['Message'] | null } = {},
+  props: {
+    conversation?: Schemas['ConversationDetail']
+    quote?: Schemas['Message'] | null
+    embedded?: boolean
+    questionId?: number
+  } = {},
   messageDrafts = new Map(),
 ) {
   const pinia = createPinia()
@@ -87,6 +97,7 @@ function mountComposer(
 beforeEach(() => {
   createIdempotencyKey.mockClear()
   sendMessage.mockReset()
+  replyInWorkbench.mockReset()
   sendMessage.mockResolvedValue({ message: sent, deduplicated: false })
   sessionStorage.clear()
 })
@@ -96,6 +107,42 @@ afterEach(() => {
 })
 
 describe('MessageComposer', () => {
+  it('isolates question replies from regular chats and restores failed replies across mode changes', async () => {
+    const drafts = new Map()
+    const question = { id: 7, code: 'Q-007', title: '确认窗口', status: 'REPLIED', eventId: 11 }
+    replyInWorkbench
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ message: sent, question, deduplicated: false })
+    const props = { embedded: true, questionId: question.id, quote }
+    const popup = mountComposer(props, drafts)
+    expect(popup.find('[aria-label="提及成员"]').exists()).toBe(false)
+    await popup.get('textarea').setValue('收到')
+    await popup.get('.send-button').trigger('click')
+    await flushPromises()
+    expect(popup.get('[role=alert]').text()).toContain('发送失败')
+    popup.unmount()
+    for (const other of [{}, { embedded: true }, { ...props, questionId: 8 }]) {
+      const editor = mountComposer(other, drafts)
+      expect(editor.get('textarea').element.value).toBe('')
+      editor.unmount()
+    }
+    const retry = mountComposer(props, drafts)
+    expect(retry.get('textarea').element.value).toBe('收到')
+    await retry.get('.send-button').trigger('click')
+    await flushPromises()
+    const call = [
+      'token-a',
+      { targetConversationId: 4, questionId: 7, content: '收到', replyToMessageId: quote.id },
+      'bound-key',
+    ]
+    expect(replyInWorkbench.mock.calls).toEqual([call, call])
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(retry.emitted('answered')).toEqual([[question]])
+    expect(retry.emitted('sent')).toEqual([[sent]])
+    expect(retry.get('textarea').element.value).toBe('')
+    retry.unmount()
+  })
+
   it('preserves the retry key if a late response arrives after reopening the editor', async () => {
     const drafts = new Map()
     let finish!: () => void

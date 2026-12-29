@@ -24,7 +24,8 @@ const failed = ref(false)
 const loading = ref(false)
 const expanded = ref<string[]>([])
 const sourceId = ref<number>()
-const chat = ref<{ id: number; anchorId: number }>()
+const sourceQuestionId = ref<number>()
+const chat = ref<{ id: number; anchorId: number; question?: Pick<S['Question'], 'id' | 'code'> }>()
 const replyPanel = ref<HTMLElement>()
 const root = ref<HTMLElement>()
 const targetTask = computed(() => {
@@ -62,8 +63,15 @@ function toggle(key: string) {
     ? expanded.value.filter((k) => k !== key)
     : [...expanded.value, key]
 }
-function showSource(id: number) {
-  if (sources.value.has(id)) sourceId.value = id
+function showSource(id: number, questionId?: number) {
+  if (!sources.value.has(id)) return
+  sourceQuestionId.value = questionId
+  sourceId.value = id
+}
+function openChat(id: number, anchorId: number, questionId?: number) {
+  const question = detail.value?.questions.find((item) => item.id === questionId)
+  if (questionId !== undefined && !question) return
+  chat.value = { id, anchorId, question: question ? { id: question.id, code: question.code } : undefined }
 }
 function time(date?: string | null) {
   return date ? dayjs(date).format('MM-DD HH:mm') : '—'
@@ -194,6 +202,7 @@ onBeforeUnmount(() => request?.abort())
           :detail="detail"
           :question-id="selected?.id"
           @select="choose($event)"
+          @view="openChat"
           @sent="load(true)"
         />
       </div>
@@ -224,7 +233,7 @@ onBeforeUnmount(() => request?.abort())
                   答复 {{ q.replies.length }}</small
                 >
                 <template v-for="id in q.sourceMessageIds" :key="id"
-                  ><button v-if="sources.has(id)" class="cite" @click="showSource(id)">
+                  ><button v-if="sources.has(id)" class="cite" @click="showSource(id, q.id)">
                     {{ sources.get(id)?.code }}
                   </button></template
                 >
@@ -238,7 +247,11 @@ onBeforeUnmount(() => request?.abort())
                 class="reply"
               >
                 <small>答复 · {{ reply.repliedBy.name }}　{{ time(reply.createdAt) }}</small>
-                <button class="cite" v-if="sources.has(reply.messageId)" @click="showSource(reply.messageId)">
+                <button
+                  class="cite"
+                  v-if="sources.has(reply.messageId)"
+                  @click="showSource(reply.messageId, q.id)"
+                >
                   {{ sources.get(reply.messageId)?.code }}
                 </button>
                 <p>{{ reply.content }}</p>
@@ -300,10 +313,10 @@ onBeforeUnmount(() => request?.abort())
         :message-id="activeSource.id"
         :conversation-id="activeSource.conversationId"
         :context-only="contextOnly.has(activeSource.id)"
-        @open-conversation="(id, anchorId) => (chat = { id, anchorId })"
+        @open-conversation="(id, anchorId) => openChat(id, anchorId, sourceQuestionId)"
         @close="sourceId = undefined"
       />
-      <SourceChat v-if="chat" v-bind="chat" @close="chat = undefined" />
+      <SourceChat v-if="chat" v-bind="chat" @answered="load(true)" @close="chat = undefined" />
     </template>
   </div>
 </template>
