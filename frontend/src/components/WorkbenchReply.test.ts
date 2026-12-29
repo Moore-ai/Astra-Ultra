@@ -6,7 +6,8 @@ import type { components } from '../api/generated'
 import { useAuth } from '../stores/auth'
 import WorkbenchReply from './WorkbenchReply.vue'
 
-const { conversations, replyInWorkbench } = vi.hoisted(() => ({
+const { conversations, replyInWorkbench, createReplyIdempotencyKey } = vi.hoisted(() => ({
+  createReplyIdempotencyKey: vi.fn(() => 'reply-key-test'),
   conversations: vi.fn(),
   replyInWorkbench: vi.fn(),
 }))
@@ -16,7 +17,7 @@ vi.mock('../api/client', async (original) => {
   return { ...actual, api: { ...actual.api, conversations } }
 })
 vi.mock('../api/reply', () => ({
-  createReplyIdempotencyKey: () => 'reply-key-test',
+  createReplyIdempotencyKey,
   replyInWorkbench,
 }))
 
@@ -118,7 +119,10 @@ const result = {
 
 let view: VueWrapper
 
-async function open(options: { questionId?: number; useMockConversationPages?: boolean } = {}) {
+async function open(
+  options: { questionId?: number; useMockConversationPages?: boolean } = {},
+  replyDrafts = new Map(),
+) {
   const pinia = createPinia()
   const auth = useAuth(pinia)
   auth.token = 'jwt-token'
@@ -129,13 +133,14 @@ async function open(options: { questionId?: number; useMockConversationPages?: b
   replyInWorkbench.mockResolvedValue(result)
   view = mount(WorkbenchReply, {
     props: { detail, ...options },
-    global: { plugins: [pinia], provide: { replyDrafts: new Map() } },
+    global: { plugins: [pinia], provide: { replyDrafts } },
   })
   await flushPromises()
   return view
 }
 
 beforeEach(() => {
+  createReplyIdempotencyKey.mockClear()
   conversations.mockReset()
   replyInWorkbench.mockReset()
 })
@@ -143,6 +148,71 @@ beforeEach(() => {
 afterEach(() => view?.unmount())
 
 describe('WorkbenchReply', () => {
+  it('retries across remounts and resets the key on explicit cancellation', async () => {
+    const drafts = new Map()
+    await open({ questionId: 20 }, drafts)
+    replyInWorkbench.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error())
+    await view.get('textarea').setValue('保留正文')
+    await view.get('button[type=submit]').trigger('click')
+    await flushPromises()
+    view.unmount()
+    await open({ questionId: 20 }, drafts)
+    await view.get('button[type=submit]').trigger('click')
+    await flushPromises()
+    expect(replyInWorkbench).toHaveBeenCalledTimes(2)
+    expect(createReplyIdempotencyKey).toHaveBeenCalledTimes(1)
+    await view.get('.ghost').trigger('click')
+    await view.get('textarea').setValue('保留正文')
+    await view.get('button[type=submit]').trigger('click')
+    await flushPromises()
+    expect(createReplyIdempotencyKey).toHaveBeenCalledTimes(2)
+    expect(view.get('.reply-success').text()).toContain('已发送到')
+  })
+
+  it('limits evidence to five and drops revoked citations after a detail refresh', async () => {
+    await open({ questionId: 20 })
+    const evidence = Array.from({ length: 6 }, (_, index) => ({
+      ...detail.evidence[0],
+      messageId: 803 + index,
+      id: 1 + index,
+    }))
+    await view.setProps({ detail: { ...detail, evidence } })
+    await view.get('[aria-label="引用证据"]').trigger('click')
+    const boxes = view.findAll('input[type=checkbox]')
+    for (const box of boxes.slice(0, 5)) await box.setValue(true)
+    expect(boxes[5].attributes('disabled')).toBeDefined()
+    await boxes[2].setValue(false)
+    expect(boxes[5].attributes('disabled')).toBeUndefined()
+    await view.get('[aria-label="完成引用"]').trigger('click')
+    await view.setProps({ detail: { ...detail, evidence: [evidence[1]] } })
+    expect(view.findAll('.citation-chip')).toHaveLength(1)
+    await view.get('textarea').setValue('更新')
+    await view.get('button[type=submit]').trigger('click')
+    expect(replyInWorkbench.mock.calls[0][1].citedMessageIds).toEqual([804])
+  })
+
+  it('does not clear an unrelated draft or announce success there after changing questions', async () => {
+    await open()
+    await view.get('textarea').setValue('普通消息')
+    await view.setProps({ questionId: 20 })
+    await view.get('textarea').setValue('问题回复')
+    let finish!: () => void
+    replyInWorkbench.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(result)
+        }),
+    )
+    await view.get('button[type=submit]').trigger('click')
+    expect(view.get('.ghost').attributes('disabled')).toBeDefined()
+    await view.setProps({ questionId: undefined })
+    finish()
+    await flushPromises()
+    expect(view.get('textarea').element.value).toBe('普通消息')
+    expect(view.find('.reply-success').exists()).toBe(false)
+    await view.setProps({ questionId: 20 })
+    expect(view.get('textarea').element.value).toBe('')
+  })
   it('loads conversations, selects the question source conversation, and exposes evidence candidates', async () => {
     await open({ questionId: 20 })
 

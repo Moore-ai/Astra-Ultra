@@ -106,6 +106,9 @@ export function replyInWorkbench(
       headers,
       data: payload,
     },
-    isWorkbenchReplyResult,
+    (value): value is WorkbenchReplyResult =>
+      isWorkbenchReplyResult(value) &&
+      value.message.conversationId === payload.targetConversationId &&
+      (!value.question || value.question.id === payload.questionId),
   )
 }

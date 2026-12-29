@@ -395,7 +395,15 @@ for (const width of [1440, 1024]) {
     const composerError = page.locator('.composer-error')
     await expect(composerError).toContainText('发送失败')
     await expect(editor).toHaveValue(content)
-    await composerError.getByRole('button', { name: '重试' }).click()
+    if (width === 1024) {
+      await page.getByRole('link', { name: '通讯录' }).click()
+      await expect(page).toHaveURL(/\/directory$/)
+      await page.goBack()
+      await expect(editor).toHaveValue(content)
+      await editor.press('Control+Enter')
+    } else {
+      await composerError.getByRole('button', { name: '重试' }).click()
+    }
     await expect(page.getByText(content, { exact: true }).last()).toBeVisible()
     expect(api.messageKeys).toHaveLength(2)
     expect(api.messageKeys[0]).toBeTruthy()

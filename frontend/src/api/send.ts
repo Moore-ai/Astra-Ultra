@@ -44,17 +44,13 @@ export function isMessage(value: unknown): value is Message {
 
   const validPosition = value.senderPosition === undefined || isString(value.senderPosition)
   const validReply = value.replyTo === undefined || value.replyTo === null || isReplyTo(value.replyTo)
-  const validMentions = value.mentions === undefined ||
-    (Array.isArray(value.mentions) && value.mentions.every(isUserBrief))
+  const validMentions =
+    value.mentions === undefined || (Array.isArray(value.mentions) && value.mentions.every(isUserBrief))
   return validPosition && validReply && validMentions
 }
 
 export function isSendMessageResult(value: unknown): value is SendMessageResult {
-  return (
-    isRecord(value) &&
-    typeof value.deduplicated === 'boolean' &&
-    isMessage(value.message)
-  )
+  return isRecord(value) && typeof value.deduplicated === 'boolean' && isMessage(value.message)
 }
 
 export function createIdempotencyKey(): string {
@@ -81,6 +77,7 @@ export function sendMessage(
       },
       data: payload,
     },
-    isSendMessageResult,
+    (value): value is SendMessageResult =>
+      isSendMessageResult(value) && value.message.conversationId === conversationId,
   )
 }

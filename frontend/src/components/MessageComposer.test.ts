@@ -6,10 +6,13 @@ import type { components } from '../api/generated'
 import MessageComposer from './MessageComposer.vue'
 import { useAuth } from '../stores/auth'
 
-const { sendMessage } = vi.hoisted(() => ({ sendMessage: vi.fn() }))
+const { sendMessage, createIdempotencyKey } = vi.hoisted(() => ({
+  sendMessage: vi.fn(),
+  createIdempotencyKey: vi.fn(() => 'generated-key'),
+}))
 vi.mock('../api/send', () => ({
   sendMessage,
-  createIdempotencyKey: () => 'generated-key',
+  createIdempotencyKey,
 }))
 
 type Schemas = components['schemas']
@@ -67,18 +70,22 @@ const sent = {
   sentAt: '2026-12-28T12:00:00+08:00',
 } satisfies Schemas['Message']
 
-function mountComposer(props: { conversation?: Schemas['ConversationDetail']; quote?: Schemas['Message'] | null } = {}) {
+function mountComposer(
+  props: { conversation?: Schemas['ConversationDetail']; quote?: Schemas['Message'] | null } = {},
+  messageDrafts = new Map(),
+) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const auth = useAuth()
   auth.$patch({ token: 'token-a', user })
   return mount(MessageComposer, {
     props: { conversation, quote: null, ...props },
-    global: { plugins: [pinia] },
+    global: { plugins: [pinia], provide: { messageDrafts } },
   })
 }
 
 beforeEach(() => {
+  createIdempotencyKey.mockClear()
   sendMessage.mockReset()
   sendMessage.mockResolvedValue({ message: sent, deduplicated: false })
   sessionStorage.clear()
@@ -89,6 +96,99 @@ afterEach(() => {
 })
 
 describe('MessageComposer', () => {
+  it('preserves the retry key if a late response arrives after reopening the editor', async () => {
+    const drafts = new Map()
+    let finish!: () => void
+    sendMessage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ message: sent, deduplicated: false })
+        }),
+    )
+    const old = mountComposer({}, drafts)
+    await old.get('textarea').setValue('在途')
+    await old.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    old.unmount()
+    const current = mountComposer({}, drafts)
+    await flushPromises()
+    finish()
+    await flushPromises()
+    await current.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(sendMessage).toHaveBeenCalledTimes(2)
+    expect(createIdempotencyKey).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a reference from another conversation', async () => {
+    const wrapper = mountComposer({ quote: { ...quote, conversationId: 5 } })
+    await wrapper.get('textarea').setValue('回复')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(wrapper.get('[role=alert]').text()).toContain('不属于当前会话')
+  })
+  it('reuses a failed attempt after remount, then starts a fresh send for identical text', async () => {
+    const drafts = new Map()
+    sendMessage.mockRejectedValueOnce(new Error('response lost'))
+    const first = mountComposer({}, drafts)
+    await first.get('textarea').setValue('确认')
+    await first.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await flushPromises()
+    first.unmount()
+    const second = mountComposer({}, drafts)
+    expect(second.get('textarea').element.value).toBe('确认')
+    await second.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await flushPromises()
+    expect(sendMessage).toHaveBeenCalledTimes(2)
+    expect(createIdempotencyKey).toHaveBeenCalledTimes(1)
+    await second.get('textarea').setValue('确认')
+    await second.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(createIdempotencyKey).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the next conversation intact when the previous response is late', async () => {
+    let finish!: () => void
+    sendMessage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ message: sent, deduplicated: false })
+        }),
+    )
+    const wrapper = mountComposer()
+    const input = wrapper.get('textarea')
+    await input.setValue('草稿甲')
+    await wrapper.setProps({ conversation: { ...conversation, id: 5 } })
+    await input.setValue('发给乙')
+    await input.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await wrapper.setProps({ conversation })
+    finish()
+    await flushPromises()
+    expect(input.element.value).toBe('草稿甲')
+    expect(wrapper.emitted('sent')).toBeUndefined()
+    expect(wrapper.emitted('clearQuote')).toBeUndefined()
+    await wrapper.setProps({ conversation: { ...conversation, id: 5 } })
+    expect(input.element.value).toBe('')
+  })
+
+  it.each(['removed', 'disabled'])(
+    'does not reattach a %s mention or select it during IME composition',
+    async (mode) => {
+      const wrapper = mountComposer()
+      const input = wrapper.get('textarea')
+      await input.setValue('@')
+      await input.trigger('keydown', { key: 'Enter', isComposing: true })
+      expect(input.element.value).toBe('@')
+      await wrapper.get('[role=option]').trigger('click')
+      if (mode === 'removed') {
+        await input.setValue('')
+        await input.setValue('@李敏 好')
+      } else {
+        await wrapper.setProps({
+          conversation: { ...conversation, members: [user, { ...alice, status: 'DISABLED' }] },
+        })
+      }
+      await input.trigger('keydown', { key: 'Enter', ctrlKey: true })
+      expect(sendMessage.mock.calls[0][2]).not.toHaveProperty('mentionedUserIds')
+    },
+  )
   it('offers active members except the current user and sends mentions and a quote', async () => {
     const wrapper = mountComposer({ quote })
     const textarea = wrapper.get('textarea')

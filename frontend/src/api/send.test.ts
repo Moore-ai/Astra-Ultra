@@ -45,12 +45,7 @@ beforeEach(() => {
 describe('sendMessage', () => {
   it('posts the formal message payload with auth and an idempotency key', async () => {
     await expect(
-      sendMessage(
-        'token-a',
-        4,
-        { content: '收到', replyToMessageId: 801, mentionedUserIds: [9] },
-        'idem-a',
-      ),
+      sendMessage('token-a', 4, { content: '收到', replyToMessageId: 801, mentionedUserIds: [9] }, 'idem-a'),
     ).resolves.toEqual(result)
 
     expect(authHeaders).toHaveBeenCalledWith('token-a')
@@ -74,5 +69,7 @@ describe('sendMessage', () => {
     const config = request.mock.calls[0][0] as AxiosRequestConfig
     const key = (config.headers as Record<string, string>)['X-Idempotency-Key']
     expect(key).toMatch(/^astra-message-/)
+    const guard = request.mock.calls[0][1] as (value: unknown) => boolean
+    expect(guard({ ...result, message: { ...message, conversationId: 9 } })).toBe(false)
   })
 })

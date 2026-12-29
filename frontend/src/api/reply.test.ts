@@ -73,12 +73,14 @@ describe('replyInWorkbench', () => {
   })
 
   it('creates a key when callers omit one and rejects malformed results through the guard', async () => {
-    await replyInWorkbench('token-a', { targetConversationId: 4, content: '再次发送' })
+    await replyInWorkbench('token-a', { targetConversationId: 4, questionId: 20, content: '再次发送' })
 
     const config = request.mock.calls[0][0] as AxiosRequestConfig
     expect((config.headers as Record<string, string>)['X-Idempotency-Key']).toMatch(/^astra-workbench-reply-/)
 
     const guard = request.mock.calls[0][1] as (value: unknown) => boolean
+    expect(guard({ ...result, message: { ...message, conversationId: 9 } })).toBe(false)
+    expect(guard({ ...result, question: { ...result.question, id: 19 } })).toBe(false)
     expect(guard({ ...result, message: { ...message, id: '804' } })).toBe(false)
     expect(guard({ ...result, question: { ...result.question, status: 'UNKNOWN' } })).toBe(false)
   })

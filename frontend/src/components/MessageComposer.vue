@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { resumeDraft, startDelivery, type DeliveryAttempt } from '../composables/draftDelivery'
 import type { components } from '../api/generated'
 import { ApiError } from '../api/client'
 import { createIdempotencyKey, sendMessage } from '../api/send'
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 }>()
 
 type DraftState = {
+  attempt?: DeliveryAttempt
   content: string
   mentionedUserIds: number[]
 }
@@ -41,8 +43,10 @@ const errorMessage = ref('')
 const validationMessage = ref('')
 const sending = ref(false)
 const drafts = inject<Map<string, DraftState>>('messageDrafts', new Map<string, DraftState>())
-let idempotencyKey = ''
-let idempotencyFingerprint = ''
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+})
 
 const draftKey = computed(() => `${auth.user?.id ?? 'anonymous'}:${props.conversation.id}`)
 const candidates = computed(() => {
@@ -54,15 +58,23 @@ const candidates = computed(() => {
   })
 })
 
-function persistDraft() {
-  drafts.set(draftKey.value, {
+function snapshot(): DraftState {
+  return {
     content: content.value,
     mentionedUserIds: [...mentionedUserIds.value],
-  })
+  }
+}
+
+function persistDraft() {
+  const scope = draftKey.value
+  if (!content.value) return void drafts.delete(scope)
+  const previous = drafts.get(scope)
+  const attempt = previous?.content === content.value ? previous.attempt : undefined
+  drafts.set(scope, { ...snapshot(), attempt })
 }
 
 function restoreDraft() {
-  const draft = drafts.get(draftKey.value)
+  const draft = resumeDraft(drafts, draftKey.value)
   content.value = draft?.content ?? ''
   mentionedUserIds.value = draft ? [...draft.mentionedUserIds] : []
   errorMessage.value = ''
@@ -70,8 +82,6 @@ function restoreDraft() {
   showMentionMenu.value = false
   mentionStart.value = null
   activeMentionIndex.value = 0
-  idempotencyKey = ''
-  idempotencyFingerprint = ''
 }
 
 watch([() => props.conversation.id, () => auth.user?.id], restoreDraft, { immediate: true })
@@ -95,6 +105,8 @@ function updateMentionMenu() {
 
 function onInput(event: Event) {
   content.value = (event.target as HTMLTextAreaElement).value
+  mentionedUserIds.value = currentMentionIds(content.value)
+  errorMessage.value = ''
   validationMessage.value = ''
   updateMentionMenu()
 }
@@ -128,6 +140,7 @@ function chooseMention(member: Schemas['UserSummary']) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
   if (showMentionMenu.value && candidates.value.length) {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
@@ -142,7 +155,7 @@ function onKeydown(event: KeyboardEvent) {
     }
     if (event.key === 'Enter' || event.key === 'Tab') {
       event.preventDefault()
-      chooseMention(candidates.value[activeMentionIndex.value])
+      chooseMention(candidates.value[activeMentionIndex.value] ?? candidates.value[0])
       return
     }
   }
@@ -160,7 +173,7 @@ function onKeydown(event: KeyboardEvent) {
     }
   }
 
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
     event.preventDefault()
     void submit()
   }
@@ -183,7 +196,7 @@ function readableFailure(error: unknown): string {
 function currentMentionIds(value: string): number[] {
   return mentionedUserIds.value.filter((id) => {
     const member = props.conversation.members.find((item) => item.id === id)
-    return member ? value.includes(`@${member.name}`) : false
+    return member?.status === 'ACTIVE' && member.id !== auth.user?.id && value.includes(`@${member.name}`)
   })
 }
 
@@ -198,6 +211,10 @@ function messageFingerprint(payload: SendMessageRequest): string {
 async function submit() {
   validationMessage.value = ''
   if (sending.value || props.readonly) return
+  if (props.quote && props.quote.conversationId !== props.conversation.id) {
+    validationMessage.value = '引用消息不属于当前会话，请取消引用后重试。'
+    return
+  }
 
   const trimmed = content.value.trim()
   if (!trimmed) {
@@ -217,26 +234,25 @@ async function submit() {
     ...(props.quote ? { replyToMessageId: props.quote.id } : {}),
     ...(mentionIds.length ? { mentionedUserIds: mentionIds } : {}),
   }
-  const fingerprint = messageFingerprint(payload)
-  if (!idempotencyKey || idempotencyFingerprint !== fingerprint) {
-    idempotencyKey = createIdempotencyKey()
-    idempotencyFingerprint = fingerprint
-  }
+  const scope = draftKey.value
+  const token = auth.token
+  const delivery = startDelivery(drafts, scope, snapshot(), messageFingerprint(payload), createIdempotencyKey)
+  const active = () => !disposed && token === auth.token && scope === draftKey.value
 
   sending.value = true
   showMentionMenu.value = false
   errorMessage.value = ''
   try {
-    const result = await sendMessage(auth.token, props.conversation.id, payload, idempotencyKey)
+    const result = await sendMessage(token, props.conversation.id, payload, delivery.key)
+    if (!delivery.current()) return
+    drafts.delete(scope)
+    if (!active()) return
     emit('sent', result.message)
     content.value = ''
     mentionedUserIds.value = []
-    persistDraft()
-    emit('clearQuote')
-    idempotencyKey = ''
-    idempotencyFingerprint = ''
+    if (props.quote?.id === payload.replyToMessageId) emit('clearQuote')
   } catch (error) {
-    errorMessage.value = readableFailure(error)
+    if (active() && delivery.current()) errorMessage.value = readableFailure(error)
   } finally {
     sending.value = false
   }
@@ -247,7 +263,9 @@ async function submit() {
   <section class="message-composer" :aria-busy="sending">
     <div v-if="quote" class="quote-bar">
       <span>回复 {{ quote.senderName }}：{{ quote.content.slice(0, 40) }}</span>
-      <button type="button" aria-label="取消引用" title="取消引用" @click="removeQuote">×</button>
+      <button type="button" aria-label="取消引用" title="取消引用" :disabled="sending" @click="removeQuote">
+        ×
+      </button>
     </div>
 
     <div v-if="errorMessage" class="composer-error" role="alert">
@@ -261,6 +279,7 @@ async function submit() {
       <div class="textarea-wrap">
         <textarea
           ref="textarea"
+          aria-label="消息内容"
           :value="content"
           rows="2"
           maxlength="2000"
@@ -280,7 +299,9 @@ async function submit() {
             @click="chooseMention(member)"
           >
             <span class="member-avatar">{{ member.name.slice(0, 1) }}</span>
-            <span>{{ member.name }}<small> · {{ member.position }}</small></span>
+            <span
+              >{{ member.name }}<small> · {{ member.position }}</small></span
+            >
           </button>
           <p v-if="!candidates.length">没有匹配的成员</p>
         </div>

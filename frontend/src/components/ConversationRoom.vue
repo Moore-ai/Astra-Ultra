@@ -81,7 +81,6 @@ function outside(e: Event) {
     void toggle()
 }
 function sent(message: S['Message']) {
-  delete quotes.value[message.conversationId]
   if (message.conversationId === props.id) history.value?.append(message)
   emit('sent', message)
 }

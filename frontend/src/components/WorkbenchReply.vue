@@ -9,6 +9,7 @@ import {
   type WorkbenchReplyResult,
 } from '../api/reply'
 import { useAuth } from '../stores/auth'
+import { resumeDraft, startDelivery, type DeliveryAttempt } from '../composables/draftDelivery'
 
 type Schemas = components['schemas']
 type WorkbenchDetail = Schemas['WorkbenchDetail']
@@ -26,6 +27,7 @@ const emit = defineEmits<{
 }>()
 
 type DraftState = {
+  attempt?: DeliveryAttempt
   content: string
   citedMessageIds: number[]
 }
@@ -58,8 +60,7 @@ const successMessage = ref('')
 const sending = ref(false)
 const textarea = ref<HTMLTextAreaElement>()
 const activeDraftKey = ref('')
-let idempotencyKey = ''
-let idempotencyFingerprint = ''
+let disposed = false
 let conversationController: AbortController | undefined
 let successTimer: number | undefined
 
@@ -100,15 +101,25 @@ function draftKey(
   return `${userId ?? 'anonymous'}:${eventId}:${conversation ?? 'none'}:${question ?? 'none'}`
 }
 
+function snapshot(): DraftState {
+  return { content: content.value, citedMessageIds: [...citedMessageIds.value] }
+}
+
 function persistDraft(key = activeDraftKey.value) {
   if (!key) return
-  drafts.set(key, { content: content.value, citedMessageIds: [...citedMessageIds.value] })
+  if (!content.value && !citedMessageIds.value.length) return void drafts.delete(key)
+  const previous = drafts.get(key)
+  const attempt =
+    previous?.content === content.value && previous.citedMessageIds.join() === citedMessageIds.value.join()
+      ? previous.attempt
+      : undefined
+  drafts.set(key, { ...snapshot(), attempt })
 }
 
 function restoreDraft() {
   const key = draftKey()
   activeDraftKey.value = key
-  const draft = drafts.get(key)
+  const draft = resumeDraft(drafts, key)
   content.value = draft?.content ?? ''
   citedMessageIds.value = draft ? [...draft.citedMessageIds] : []
   validationMessage.value = ''
@@ -125,6 +136,18 @@ function currentCandidates(): EventEvidence[] {
 }
 
 const citationCandidates = computed(currentCandidates)
+watch(
+  citationCandidates,
+  (items) => {
+    const allowed = new Set(items.map((item) => item.messageId))
+    const retained = citedMessageIds.value.filter((id) => allowed.has(id))
+    if (retained.length !== citedMessageIds.value.length && draftKey() === activeDraftKey.value) {
+      citedMessageIds.value = retained
+      citationNotice.value = '部分证据已不可用，已从回复中移除。'
+    }
+  },
+  { deep: true },
+)
 const citedEvidence = computed(() => {
   const byMessageId = new Map(citationCandidates.value.map((evidence) => [evidence.messageId, evidence]))
   return citedMessageIds.value
@@ -145,6 +168,7 @@ const canSend = computed(() => {
     !conversationsLoading.value &&
     conversationId !== undefined &&
     conversationById(conversationId) !== undefined &&
+    (selectedQuestionId.value === undefined || selectedQuestion.value !== undefined) &&
     content.value.trim().length > 0 &&
     !tooLong.value
   )
@@ -276,6 +300,7 @@ function onCitationToggle(messageId: number, event: Event) {
   if (checked) {
     if (citedMessageIds.value.includes(messageId)) return
     if (citedMessageIds.value.length >= 5) {
+      ;(event.target as HTMLInputElement).checked = false
       citationNotice.value = '最多引用 5 条证据。'
       return
     }
@@ -283,10 +308,12 @@ function onCitationToggle(messageId: number, event: Event) {
     citationNotice.value = ''
     return
   }
+  citationNotice.value = ''
   citedMessageIds.value = citedMessageIds.value.filter((id) => id !== messageId)
 }
 
 function removeCitation(messageId: number) {
+  citationNotice.value = ''
   citedMessageIds.value = citedMessageIds.value.filter((id) => id !== messageId)
 }
 
@@ -313,11 +340,11 @@ function payloadFingerprint(payload: WorkbenchReplyRequest): string {
 async function submit() {
   validationMessage.value = ''
   clearSuccess()
-  if (sending.value) return
+  if (sending.value || conversationsLoading.value) return
 
   const target = targetConversationId.value
   const trimmed = content.value.trim()
-  if (target === undefined) {
+  if (target === undefined || !conversationById(target)) {
     validationMessage.value = '请选择回复会话。'
     return
   }
@@ -332,35 +359,45 @@ async function submit() {
     return
   }
 
+  if (selectedQuestionId.value !== undefined && !selectedQuestion.value) {
+    validationMessage.value = '关联问题已不可用，请重新选择。'
+    return
+  }
+  const citations = citedEvidence.value.map((item) => item.messageId)
   const payload: WorkbenchReplyRequest = {
     targetConversationId: target,
     content: trimmed,
     ...(selectedQuestionId.value === undefined ? {} : { questionId: selectedQuestionId.value }),
-    ...(citedMessageIds.value.length ? { citedMessageIds: [...citedMessageIds.value] } : {}),
+    ...(citations.length ? { citedMessageIds: citations } : {}),
   }
-  const fingerprint = payloadFingerprint(payload)
-  if (!idempotencyKey || idempotencyFingerprint !== fingerprint) {
-    idempotencyKey = createReplyIdempotencyKey()
-    idempotencyFingerprint = fingerprint
-  }
+  const scope = activeDraftKey.value
+  const token = auth.token
+  const delivery = startDelivery(
+    drafts,
+    scope,
+    snapshot(),
+    payloadFingerprint(payload),
+    createReplyIdempotencyKey,
+  )
+  const active = () => !disposed && token === auth.token && scope === activeDraftKey.value
 
   sending.value = true
   errorMessage.value = ''
   try {
-    const result = await replyInWorkbench(auth.token, payload, idempotencyKey)
+    const result = await replyInWorkbench(token, payload, delivery.key)
+    if (!delivery.current()) return
+    drafts.delete(scope)
+    if (!active()) return
     emit('sent', result)
     content.value = ''
     citedMessageIds.value = []
-    if (activeDraftKey.value) drafts.delete(activeDraftKey.value)
-    idempotencyKey = ''
-    idempotencyFingerprint = ''
-    const questionText = selectedQuestion.value
-      ? ` · 问题 ${selectedQuestion.value.code} 已标记为「已回复 · 待确认」`
+    const questionText = result.question
+      ? ` · 问题 ${result.question.code} 当前为「${questionLabels[result.question.status]}」`
       : ''
     successMessage.value = `已发送到「${targetConversation.value?.name ?? '目标会话'}」${questionText}`
     successTimer = window.setTimeout(clearSuccess, 6000)
   } catch (error) {
-    errorMessage.value = readableFailure(error)
+    if (active() && delivery.current()) errorMessage.value = readableFailure(error)
   } finally {
     sending.value = false
   }
@@ -374,7 +411,13 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 watch(
-  [selectedQuestionId, targetConversationId, () => props.detail.itemId, () => auth.user?.id],
+  [
+    selectedQuestionId,
+    targetConversationId,
+    () => props.detail.itemId,
+    () => props.detail.eventId,
+    () => auth.user?.id,
+  ],
   () => {
     const previousCitedMessageIds = [...citedMessageIds.value]
     clearSuccess()
@@ -391,7 +434,8 @@ watch(
 watch(
   [content, citedMessageIds],
   () => {
-    if (successMessage.value && !sending.value) clearSuccess()
+    if (successMessage.value && (content.value || citedMessageIds.value.length)) clearSuccess()
+    errorMessage.value = ''
     persistDraft()
   },
   { deep: true },
@@ -426,6 +470,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  disposed = true
   conversationController?.abort()
   if (successTimer !== undefined) window.clearTimeout(successTimer)
 })
@@ -483,9 +528,12 @@ onBeforeUnmount(() => {
     <p v-if="selectedQuestion" class="reply-info" role="status">
       将关联问题 {{ selectedQuestion.code }}；发送后问题状态变为「已回复 · 待确认」。
     </p>
+    <p v-else-if="selectedQuestionId !== undefined" class="reply-validation" role="alert">
+      关联问题已不可用，请重新选择。
+    </p>
     <p v-else class="reply-neutral">普通消息：不会改变任何问题状态。</p>
     <p v-if="questionNotice" class="reply-validation" role="alert">{{ questionNotice }}</p>
-    <p v-if="noWritableConversation" class="reply-warning" role="status">
+    <p v-if="noWritableConversation || conversationsFailure" class="reply-warning" role="status">
       {{ conversationsFailure || '你当前没有可发送消息的会话，仅可查看此事件。' }}
       <button v-if="conversationsFailure" type="button" @click="loadConversations(auth.token)">重试</button>
     </p>
@@ -493,6 +541,7 @@ onBeforeUnmount(() => {
     <div class="reply-editor">
       <textarea
         ref="textarea"
+        aria-label="回复内容"
         v-model="content"
         rows="3"
         maxlength="2000"
@@ -532,11 +581,15 @@ onBeforeUnmount(() => {
     <div v-if="citationOpen" class="evidence-popover" role="dialog" aria-label="引用证据">
       <strong>引用证据</strong>
       <small v-if="targetConversation">仅显示属于「{{ targetConversation.name }}」的证据</small>
+      <small role="status">已选择 {{ citedMessageIds.length }} / 5 条证据</small>
       <label v-for="evidence in citationCandidates" :key="evidence.messageId" class="evidence-option">
         <input
           type="checkbox"
           :value="evidence.messageId"
           :checked="citedMessageIds.includes(evidence.messageId)"
+          :disabled="
+            sending || (citedMessageIds.length >= 5 && !citedMessageIds.includes(evidence.messageId))
+          "
           @change="onCitationToggle(evidence.messageId, $event)"
         />
         <span
@@ -555,6 +608,7 @@ onBeforeUnmount(() => {
         v-if="content.trim() || citedMessageIds.length"
         type="button"
         class="ghost"
+        :disabled="sending"
         @click="cancelDraft"
       >
         取消草稿
