@@ -355,3 +355,23 @@ it('subscribes with no active room, then hands off to the room when a first conv
   await vi.waitFor(() => expect(view.text()).toContain('已载入消息记录'))
   expect(close).toHaveBeenCalledOnce()
 })
+
+it('keeps the signed-in identity but stops listening when the empty-list stream is forbidden', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  await open('/messages')
+  vi.mocked(startChatStream).mock.calls[0][1].onForbidden?.()
+  await flushPromises()
+  expect(view.get('[role=alert]').text()).toContain('无权')
+  expect(sessionStorage.getItem(sessionKey)).toBe(login.token)
+  expect(startChatStream).toHaveBeenCalledOnce()
+  expect(vi.mocked(startChatStream).mock.results[0].value.close).toHaveBeenCalledOnce()
+})
+
+it('does not start a stream or fetch messages for a forbidden conversation list', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  vi.mocked(api.conversations).mockRejectedValueOnce(new ApiError(403, 'FORBIDDEN'))
+  await open('/messages')
+  expect(view.get('[role=alert]').text()).toContain('无权')
+  expect(startChatStream).not.toHaveBeenCalled()
+  expect(sessionStorage.getItem(sessionKey)).toBe(login.token)
+})

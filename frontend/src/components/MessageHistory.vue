@@ -12,6 +12,7 @@ const emit = defineEmits<{
   quote: [message: Message]
   profile: [userId: number]
   updated: []
+  forbidden: [scope: 'stream' | 'conversation']
 }>()
 
 const auth = useAuth()
@@ -24,6 +25,7 @@ let renderedOnce = false
 const history = reactive(useHistory(toRef(props, 'conversationId'), {
   token: () => auth.token,
   onUpdated: () => emit('updated'),
+  onForbidden: (scope) => emit('forbidden', scope),
 }))
 
 function timeLabel(value: string): string {

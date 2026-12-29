@@ -3,6 +3,7 @@ import { effectScope, ref } from 'vue'
 import { useHistory } from './useHistory'
 import { listMessages, type Message, type MessagePage } from '../api/history'
 import { startChatStream } from '../sse/chat'
+import { ApiError } from '../api/client'
 
 vi.mock('../api/history', () => ({ listMessages: vi.fn(), getMessageContext: vi.fn() }))
 vi.mock('../sse/chat', () => ({ startChatStream: vi.fn() }))
@@ -27,6 +28,18 @@ beforeEach(() => {
   stream.mockReturnValue({ close: vi.fn(), done: Promise.resolve() })
 })
 afterEach(() => scope.stop())
+
+it('clears cached history and cancels recovery on a permission denial', async () => {
+  const denied = vi.fn()
+  list.mockResolvedValueOnce(page([11])).mockRejectedValueOnce(new ApiError(403, 'FORBIDDEN'))
+  const h = scope.run(() => useHistory(4, { token:'test',onForbidden:denied }))!
+  await vi.waitFor(()=>expect(h.messages.value.length).toBe(1))
+  await h.loadNewer()
+  expect(denied).toHaveBeenCalledOnce()
+  expect(h.messages.value).toEqual([])
+  expect(stream.mock.results[0].value.close).toHaveBeenCalledOnce()
+  expect(h.connected.value).toBe(false)
+})
 
 it('does not skip intervening messages when a send completes before a reconnect', async () => {
   const h = scope.run(() => useHistory(4, { token: 'test', autoStart: false }))!

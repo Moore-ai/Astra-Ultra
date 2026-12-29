@@ -45,6 +45,7 @@ const failure = ref('')
 const busy = ref(false)
 const selectedId = ref<number>()
 function select() {
+  if (failure.value) return
   const cid = route.query.cid
   const numeric = typeof cid === 'string' && /^[1-9]\d*$/.test(cid) ? Number(cid) : 0
   selectedId.value =
@@ -114,8 +115,7 @@ async function load(silent = false) {
       auth.clear()
       await router.replace({ name: 'login', query: { reason: 'expired' } })
     } else if (error instanceof ApiError && error.status === 403) {
-      failure.value = '当前账号无权查看会话。'
-      selectedId.value = undefined
+      deny()
     } else if (!silent) failure.value = '会话加载失败，请稍后重试。'
   } finally {
     if (!signal.aborted) busy.value = false
@@ -131,6 +131,16 @@ watch(
   { immediate: true },
 )
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
+function deny() {
+  request?.abort()
+  clearTimeout(refreshTimer)
+  clearTimeout(debounce)
+  busy.value = false
+  failure.value = '当前账号无权查看会话。'
+  selectedId.value = undefined
+  result.value = undefined
+  counts.value = {}
+}
 function refresh() {
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => {
@@ -142,7 +152,7 @@ watch(
   () => !busy.value && !failure.value && !selectedId.value,
   (empty, _, cleanup) => {
     if (!empty) return
-    const subscription = startChatStream(auth.token, { onEvent: refresh, onReconnect: refresh })
+    const subscription = startChatStream(auth.token, { onEvent: refresh, onReconnect: refresh, onForbidden: deny })
     cleanup(() => subscription.close())
   },
   { immediate: true },
@@ -259,6 +269,7 @@ function timeLabel(value: string) {
       :id="selectedId"
       :back-query="pageQuery"
       @updated="refresh"
+      @forbidden="deny"
       @sent="sent"
     />
     <section v-else class="center-state">

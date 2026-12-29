@@ -232,6 +232,10 @@ export function onUnauthorized(handle: (token: string) => void) {
   return () => expiryHandlers.delete(handle)
 }
 
+export function notifyUnauthorized(token: string) {
+  for (const handle of expiryHandlers) handle(token)
+}
+
 export async function request<T>(config: AxiosRequestConfig, guard: ValueGuard<T>): Promise<T> {
   try {
     const response = await apiClient.request<unknown>(config)
@@ -244,7 +248,7 @@ export async function request<T>(config: AxiosRequestConfig, guard: ValueGuard<T
       typeof header === 'string' &&
       header.startsWith('Bearer ')
     ) {
-      for (const handle of expiryHandlers) handle(header.slice(7))
+      notifyUnauthorized(header.slice(7))
     }
     throw error
   }

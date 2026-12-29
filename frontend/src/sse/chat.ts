@@ -1,6 +1,6 @@
 import { fetchEventSource, type EventSourceMessage, type FetchEventSourceInit } from '@microsoft/fetch-event-source'
 import type { components } from '../api/generated'
-import { authHeaders, isRecord } from '../api/client'
+import { authHeaders, isRecord, notifyUnauthorized } from '../api/client'
 
 type Schemas = components['schemas']
 export type ChatEvent = Schemas['ChatEvent']
@@ -12,6 +12,7 @@ export interface ChatStreamHandlers {
   onReconnect?: () => void
   onDisconnected?: () => void
   onError?: (error: unknown) => void
+  onForbidden?: () => void
 }
 
 export interface ChatStreamOptions {
@@ -23,7 +24,7 @@ export interface ChatStreamOptions {
 }
 
 export interface ChatStreamHandle {
-  /** Resolves only when the caller explicitly closes the stream. */
+  /** Resolves after cancellation or a terminal authentication/permission failure. */
   done: Promise<void>
   close: () => void
 }
@@ -127,6 +128,19 @@ export function startChatStream(
     }, nextDelay())
   }
 
+  // Only the server can restore access. Stop both the library retry and our
+  // reconnect timer before notifying the UI. Ignore a late response after logout.
+  const terminateIfDenied = (error: unknown) => {
+    if (!(error instanceof ChatStreamHttpError) || ![401, 403].includes(error.status)) return false
+    if (!closed) {
+      close()
+      handlers.onError?.(error)
+      if (error.status === 401) notifyUnauthorized(token)
+      else handlers.onForbidden?.()
+    }
+    return true
+  }
+
   const start = () => {
     if (closed) return
     controller = new AbortController()
@@ -137,6 +151,7 @@ export function startChatStream(
       signal: controller.signal,
       openWhenHidden: true,
       async onopen(response) {
+        if (closed) return
         if (!response.ok || !isEventStream(response)) throw new ChatStreamHttpError(response.status)
         const reconnect = everOpened
         everOpened = true
@@ -156,9 +171,9 @@ export function startChatStream(
         }
       },
       onerror(error) {
+        if (terminateIfDenied(error)) throw error
         if (closed) return
         handlers.onError?.(error)
-        if (error instanceof ChatStreamHttpError && [401, 403].includes(error.status)) throw error
         return nextDelay()
       },
     }
@@ -171,9 +186,9 @@ export function startChatStream(
         schedule()
       }
     }).catch((error: unknown) => {
-      if (!closed) {
+      if (!closed && !terminateIfDenied(error)) {
         handlers.onError?.(error)
-        if (!(error instanceof ChatStreamHttpError && [401, 403].includes(error.status))) schedule()
+        schedule()
       }
     })
   }

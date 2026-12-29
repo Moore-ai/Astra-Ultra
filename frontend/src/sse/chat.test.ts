@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchEventSource } from '@microsoft/fetch-event-source'
 import { startChatStream } from './chat'
+import { onUnauthorized } from '../api/client'
 
 vi.mock('@microsoft/fetch-event-source', () => ({ fetchEventSource: vi.fn() }))
 
@@ -67,5 +68,41 @@ describe('chat SSE client', () => {
     expect(attempts).toBe(2)
     expect(onReconnect).toHaveBeenCalledTimes(1)
     stream.close()
+  })
+
+  it.each([401, 403])('settles and never reconnects after HTTP %i, including after a disconnect', async status => {
+    vi.useFakeTimers()
+    const expired = vi.fn()
+    const unsubscribe = onUnauthorized(expired)
+    const forbidden = vi.fn()
+    const error = vi.fn()
+    let attempt = 0
+    source.mockImplementation(async (_url, options) => {
+      if (++attempt === 1) {
+        await options.onopen?.(response())
+        options.onclose?.()
+        return
+      }
+      try {
+        await options.onopen?.(new Response(null, {status, headers:{'content-type':'application/json'}}))
+      } catch (failure) {
+        options.onerror?.(failure)
+      }
+    })
+    const handle = startChatStream('test-session', {onForbidden:forbidden,onError:error})
+    const settled = vi.fn()
+    void handle.done.then(settled)
+    try {
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(source).toHaveBeenCalledTimes(2)
+      expect(settled).toHaveBeenCalledOnce()
+      expect(error).toHaveBeenCalledOnce()
+      expect(expired).toHaveBeenCalledTimes(status === 401 ? 1 : 0)
+      expect(forbidden).toHaveBeenCalledTimes(status === 403 ? 1 : 0)
+      expect(source.mock.calls[1][1].signal?.aborted).toBe(true)
+    } finally {
+      handle.close()
+      unsubscribe()
+    }
   })
 })

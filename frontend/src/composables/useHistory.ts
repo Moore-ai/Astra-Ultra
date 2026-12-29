@@ -7,6 +7,7 @@ import {
   type Message,
 } from '../api/history'
 import { startChatStream, type ChatEvent, type ChatStreamHandle } from '../sse/chat'
+import { ApiError } from '../api/client'
 
 type Source<T> = T | Ref<T> | (() => T)
 
@@ -21,6 +22,7 @@ export interface UseHistoryOptions {
   pageSize?: number
   autoStart?: boolean
   onUpdated?: (conversationId?: number) => void
+  onForbidden?: (scope: 'stream' | 'conversation') => void
 }
 
 export interface HistoryState {
@@ -123,6 +125,18 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
     error.value = ''
   }
 
+  function deny(scope: 'stream' | 'conversation') {
+    stop()
+    reset()
+    error.value = '当前账号无权查看此会话。'
+    options.onForbidden?.(scope)
+  }
+
+  function failPage(reason: unknown, message: string) {
+    if (reason instanceof ApiError && reason.status === 403) deny('conversation')
+    else error.value = message
+  }
+
   async function loadInitial(): Promise<void> {
     const currentId = id()
     if (!validConversationId(currentId)) return
@@ -145,8 +159,8 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
         pendingRecovery = false
         void loadNewer()
       }
-    } catch {
-      if (isCurrent(generation, signal)) error.value = '消息加载失败，请稍后重试。'
+    } catch (reason) {
+      if (isCurrent(generation, signal)) failPage(reason, '消息加载失败，请稍后重试。')
     } finally {
       if (isCurrent(generation, signal)) loading.value = false
     }
@@ -172,8 +186,8 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
       const next = page.nextBeforeId ?? page.items[0]?.id ?? null
       beforeCursor = next
       hasOlder.value = page.hasMore && next !== null && next !== cursor
-    } catch {
-      if (isCurrent(generation, controller.signal)) error.value = '更早消息加载失败，请重试。'
+    } catch (reason) {
+      if (isCurrent(generation, controller.signal)) failPage(reason, '更早消息加载失败，请重试。')
     } finally {
       if (isCurrent(generation, controller.signal)) loadingOlder.value = false
     }
@@ -216,8 +230,8 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
       }
       hasNewer.value = false
       error.value = ''
-    } catch {
-      if (isCurrent(generation, controller.signal)) error.value = '新消息同步失败，请稍后重试。'
+    } catch (reason) {
+      if (isCurrent(generation, controller.signal)) failPage(reason, '新消息同步失败，请稍后重试。')
     } finally {
       if (isCurrent(generation, controller.signal)) {
         loadingNewer.value = false
@@ -271,6 +285,7 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
     if (!currentToken) return
     connected.value = true
     stream = startChatStream(currentToken, {
+      onForbidden: () => deny('stream'),
       onEvent: handleEvent,
       onDisconnected: () => {
         connected.value = false

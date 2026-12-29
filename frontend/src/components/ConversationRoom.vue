@@ -13,7 +13,7 @@ import RelatedQuestions from './RelatedQuestions.vue'
 
 type S = components['schemas']
 const props = defineProps<{ id: number; backQuery: Record<string, string | number> }>()
-const emit = defineEmits<{ updated: []; sent: [message: S['Message']] }>()
+const emit = defineEmits<{ updated: []; sent: [message: S['Message']]; forbidden: [] }>()
 const auth = useAuth()
 const router = useRouter()
 const conversation = shallowRef<S['ConversationDetail']>()
@@ -25,6 +25,12 @@ const profile = ref<number>()
 const history = ref<{ append: (message: S['Message']) => void }>()
 const quotes = inject('messageQuotes', ref<Record<number, S['Message']>>({}))
 let controller: AbortController | undefined
+
+function deny(scope: 'stream' | 'conversation') {
+  conversation.value = undefined
+  failure.value = '当前账号无权查看此会话。'
+  if (scope === 'stream') emit('forbidden')
+}
 
 async function load() {
   controller?.abort()
@@ -110,6 +116,7 @@ onBeforeUnmount(() => {
         @quote="quotes[id] = $event"
         @profile="profile = $event"
         @updated="emit('updated')"
+        @forbidden="deny"
       />
       <MessageComposer
         :key="id"
