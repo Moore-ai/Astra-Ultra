@@ -343,7 +343,7 @@ onMounted(async () => {
               @keydown="keydown"
             ></textarea>
             <button
-              v-if="active"
+              v-if="active && !waiting"
               class="secondary stop"
               :disabled="stopping || deciding || loading"
               @click="stop"

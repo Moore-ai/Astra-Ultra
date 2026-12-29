@@ -167,16 +167,27 @@ const toolCalls = computed(() => {
   return map
 })
 
+// Live SSE and restored traces can contain a result before the tool list
+// catches up. A completed write must not revert to a pending confirmation.
+const resultStatuses = computed(() => {
+  const statuses = new Map<number, Schemas['ToolCallStatus']>()
+  for (const event of events.value) {
+    if (event.type === 'tool_result') statuses.set(event.payload.toolCallId, event.payload.status)
+  }
+  return statuses
+})
+
 const sourceRefs = computed<ToolReference[]>(() =>
   events.value.flatMap((event) => (event.type === 'tool_result' ? event.payload.refs ?? [] : [])),
 )
 
-type ApprovalState = 'pending' | 'approving' | 'approved' | 'rejected' | 'failed' | 'expired'
+type ApprovalState = 'pending' | 'approved' | 'rejected' | 'failed' | 'expired' | 'unknown'
 
 type ApprovalModel = {
   event: ApprovalRequiredEvent
   decision?: ApprovalDecidedEvent
   toolCall?: ToolCall
+  status?: Schemas['ToolCallStatus']
   state: ApprovalState
   current: boolean
   inFlight: boolean
@@ -194,20 +205,32 @@ const approvalModels = computed<ApprovalModel[]>(() => {
   return approvalEvents.map((event) => {
     const decision = decisions.get(event.payload.approvalId)
     const toolCall = toolCalls.value.get(event.payload.toolCallId)
+    const status = resultStatuses.value.get(event.payload.toolCallId) ??
+      (toolCall && ['SUCCEEDED', 'FAILED', 'REJECTED', 'CANCELLED'].includes(toolCall.status)
+        ? toolCall.status : decision?.payload.toolStatus ?? toolCall?.status)
     const expired =
       !decision &&
       ((isValidDate(event.payload.expiresAt) && Date.parse(event.payload.expiresAt) <= now.value) ||
         props.detail.run.status === 'TIMEOUT')
+    const cancelledWithoutDecision = !decision && props.detail.run.status === 'CANCELLED'
+    const failedWithoutDecision = !decision && props.detail.run.status === 'FAILED'
     let state: ApprovalState = 'pending'
-    if (decision?.payload.decision === 'REJECTED' || toolCall?.status === 'REJECTED' || toolCall?.status === 'CANCELLED') {
+    if (status === 'SUCCEEDED') {
+      state = 'approved'
+    } else if (
+      decision?.payload.decision === 'REJECTED' ||
+      status === 'REJECTED' ||
+      status === 'CANCELLED' ||
+      cancelledWithoutDecision
+    ) {
       state = 'rejected'
-    } else if (toolCall?.status === 'FAILED') {
+    } else if (status === 'FAILED' || failedWithoutDecision) {
       state = 'failed'
     } else if (expired) {
       state = 'expired'
-    } else if (decision?.payload.decision === 'APPROVED' || toolCall?.status === 'APPROVED' || toolCall?.status === 'EXECUTING') {
-      state = 'approved'
-    } else if (toolCall?.status === 'SUCCEEDED') {
+    } else if (!['RUNNING','WAITING_APPROVAL'].includes(props.detail.run.status)) {
+      state = 'unknown'
+    } else if (decision?.payload.decision === 'APPROVED' || status === 'APPROVED' || status === 'EXECUTING') {
       state = 'approved'
     }
 
@@ -221,7 +244,7 @@ const approvalModels = computed<ApprovalModel[]>(() => {
       !props.disconnected &&
       !inFlight
 
-    return { event, decision, toolCall, state, current, inFlight, canDecide }
+    return { event, decision, toolCall, status, state, current, inFlight, canDecide }
   })
 })
 
@@ -233,7 +256,9 @@ function approvalStateLabel(approval: ApprovalModel): string {
     case 'pending':
       return '需要你确认后执行'
     case 'approved':
-      return approval.toolCall?.status === 'SUCCEEDED' ? '已确认 · 执行成功' : '已确认，正在执行…'
+      return approval.status === 'SUCCEEDED' ? '已确认 · 执行成功' : '已确认，正在执行…'
+    case 'unknown':
+      return '未收到执行结果，请核实后再操作'
     case 'rejected':
       return '已取消 · 未写入任何数据'
     case 'failed':
@@ -452,7 +477,7 @@ const timelineEntries = computed<TimelineEntry[]>(() => {
           seq: event.seq,
           title: `调用工具 ${toolLabel(event.payload.toolName)}`,
           detail: detail ? `参数摘要：${detail}` : '执行中…',
-          state: stateForTool(tool?.status),
+            state: stateForTool(resultStatuses.value.get(event.payload.toolCallId) ?? tool?.status),
         })
         break
       }

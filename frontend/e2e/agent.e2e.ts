@@ -62,6 +62,24 @@ const events = [
   { ...trace, seq: 8, type: 'run_finished', payload: { status: 'SUCCEEDED', messageId: 102 } },
 ] satisfies S['AgentTraceEvent'][]
 
+const rejectedEvents = [
+  ...events.slice(0, 4),
+  {
+    ...trace,
+    seq: 5,
+    type: 'approval_decided',
+    payload: { approvalId: 81, decision: 'REJECTED', toolStatus: 'REJECTED' },
+  },
+  {
+    ...trace,
+    seq: 6,
+    type: 'tool_result',
+    payload: { toolName: 'create_task', toolCallId: 31, status: 'REJECTED', resultSummary: '用户取消' },
+  },
+  { ...trace, seq: 7, type: 'text', payload: { text: '已取消本次复测任务创建。', messageId: 102 } },
+  { ...trace, seq: 8, type: 'run_finished', payload: { status: 'SUCCEEDED', messageId: 102 } },
+] satisfies S['AgentTraceEvent'][]
+
 async function setup(page: Page) {
   await page.addInitScript(() => sessionStorage.setItem('astra.session.token', 'synthetic'))
   const errors: string[] = []
@@ -69,6 +87,7 @@ async function setup(page: Page) {
   const writes: string[] = []
   let created = false
   let complete = false
+  let rejected = false
   let deleted = false
   page.on('pageerror', (err) => errors.push(err.message))
   await page.route('**/api/**', async (route) => {
@@ -117,7 +136,7 @@ async function setup(page: Page) {
     if (p === '/agent/runs/12')
       return ok({
         run: state,
-        traceEvents: events.slice(0, complete ? 8 : 4),
+        traceEvents: rejected ? rejectedEvents : events.slice(0, complete ? 8 : 4),
         toolCalls: [],
       } satisfies S['AgentRunDetail'])
     if (p === '/agent/runs/12/stream') {
@@ -128,6 +147,12 @@ async function setup(page: Page) {
         .map((e) => 'id: ' + e.seq + '\nevent: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n')
         .join('')
       return route.fulfill({ contentType: 'text/event-stream', body: body || ': heartbeat\n\n' })
+    }
+    if (p === '/agent/approvals/81/reject' && method === 'POST') {
+      // The server persisted the rejection, but its response was lost.
+      complete = true
+      rejected = true
+      return route.abort('connectionreset')
     }
     if (p === '/agent/approvals/81/confirm' && method === 'POST') {
       complete = true
@@ -146,6 +171,40 @@ async function setup(page: Page) {
   return { errors, cursors, writes }
 }
 for (const width of [1440, 1024]) {
+  test(
+    'synthetic Agent reconciles a lost rejection response without repeating the write at ' + width + 'px',
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      const { errors, writes } = await setup(page)
+      await page.goto('/work')
+      const open = page.getByRole('button', { name: 'AI 助手', exact: true })
+      await open.click()
+      const modal = page.getByRole('dialog', { name: 'AI 助手' })
+      const editor = modal.getByLabel('向 AI 助手提问')
+      await editor.fill(question)
+      await editor.press('Enter')
+      const cancel = modal.locator('[data-action="reject-approval"]')
+      await expect(cancel).toBeEnabled()
+      await expect(modal.getByRole('button', { name: '停止生成' })).toHaveCount(0)
+      await cancel.click()
+    await expect(modal.getByText(/已同步最新状态/)).toBeVisible()
+      await expect(modal.locator('.answer-body')).toHaveText('已取消本次复测任务创建。')
+      await expect(editor).toBeEnabled()
+      await modal.getByRole('button', { name: '关闭 AI 助手' }).click()
+      await open.click()
+      await expect(modal.locator('.answer-body')).toHaveText('已取消本次复测任务创建。')
+      await modal.locator('[data-action="toggle-trace"][aria-expanded="false"]').click()
+      await expect(modal.locator('.approval-card')).toHaveAttribute('data-state', 'rejected')
+      await expect(modal.getByRole('button', { name: '确认执行' })).toHaveCount(0)
+      await expect(cancel).toHaveCount(0)
+      expect(writes).toEqual(['/agent/sessions', '/agent/sessions/9/runs', '/agent/approvals/81/reject'])
+      expect(errors).toEqual([])
+      const dir = process.env.ASTRA_EVIDENCE_DIR
+      if (dir)
+        await page.screenshot({ path: dir + '/agent-rejected-' + width + 'x900.png', animations: 'disabled' })
+    },
+  )
+
   test('synthetic Agent replay, approval, recovery and history at ' + width + 'px', async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     const { errors, cursors, writes } = await setup(page)
@@ -185,6 +244,8 @@ for (const width of [1440, 1024]) {
     await expect(editor).toBeEnabled()
     await expect(modal.getByText(question, { exact: true })).toHaveCount(1)
     await snap('success')
+    await modal.locator('[data-action="toggle-trace"][aria-expanded="false"]').click()
+    await expect(modal.locator('.approval-card')).toContainText('已确认 · 执行成功')
     await modal.getByRole('button', { name: '历史会话' }).click()
     await expect(modal.getByLabel('搜索对话标题')).toBeVisible()
     await snap('history')

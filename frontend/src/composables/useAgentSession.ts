@@ -311,7 +311,13 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
         warning.value = '已停止生成'
       } else await sync()
     } catch (error) {
-      warning.value = explain(error)
+      if (!signal.aborted) {
+        // A failed cancel request has an unknown outcome: the server may have
+        // accepted it before the response was lost. Reconcile before leaving
+        // the run in the local active state.
+        await sync()
+        if (!warning.value) warning.value = runs.value[run.id]?.run.status === 'CANCELLED' ? '已停止生成' : explain(error)
+      }
     } finally {
       stopping.value = false
     }
@@ -343,7 +349,12 @@ export function useAgentSession(entry?: AgentEntry, resumeId?: number) {
     } catch (error) {
       if (!signal.aborted) {
         await sync()
-        warning.value = explain(error)
+        if (signal.aborted || warning.value) return
+        const latest = runs.value[detail.run.id]
+        const decided = latest?.traceEvents.some(event => event.type === 'approval_decided' && event.payload.approvalId === id)
+        if (decided) warning.value = '该请求已经处理，已同步最新状态。'
+        else if (latest && !live(latest.run)) warning.value = '本次运行已结束，请先核实执行结果。'
+        else warning.value = explain(error)
       }
     } finally {
       deciding.value = false

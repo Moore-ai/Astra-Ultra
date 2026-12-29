@@ -120,6 +120,58 @@ it('rejects only the current approval, once, then reconciles the authoritative r
   expect(api.decide).toHaveBeenCalledWith('synthetic', 18, false, expect.any(AbortSignal))
   expect(model.active.value).toBeUndefined()
 })
+it('reconciles an unknown approval result before another decision can be sent', async () => {
+  await model.send()
+  push(approval)
+  api.decide.mockRejectedValueOnce(new ApiError(409, 'APPROVAL_ALREADY_DECIDED'))
+  api.run.mockResolvedValueOnce({
+    run: { ...run, status: 'SUCCEEDED' },
+    traceEvents: [
+      approval,
+      {
+        ...trace,
+        type: 'approval_decided',
+        seq: 3,
+        payload: { approvalId: 18, decision: 'APPROVED', toolStatus: 'SUCCEEDED' },
+      },
+    ],
+    toolCalls: [],
+  })
+
+  await Promise.all([model.decide(18, true), model.decide(18, false)])
+
+  expect(api.decide).toHaveBeenCalledTimes(1)
+  expect(api.run).toHaveBeenCalledWith('synthetic', 9, expect.any(AbortSignal))
+  expect(model.active.value).toBeUndefined()
+  expect(model.warning.value).toContain('已经处理')
+})
+it('reconciles an approval transport failure before exposing the card again', async () => {
+  await model.send()
+  push(approval)
+  api.decide.mockRejectedValueOnce(new Error('transport'))
+  api.run.mockResolvedValueOnce({ run: { ...run, status: 'SUCCEEDED' }, traceEvents: [approval], toolCalls: [] })
+
+  await model.decide(18, true)
+
+  expect(api.decide).toHaveBeenCalledTimes(1)
+  expect(api.run).toHaveBeenCalledWith('synthetic', 9, expect.any(AbortSignal))
+  expect(model.active.value).toBeUndefined()
+  expect(model.warning.value).toContain('核实执行结果')
+})
+it('reconciles a forbidden approval decision and removes inaccessible run content', async () => {
+  await model.send()
+  push(approval)
+  api.decide.mockRejectedValueOnce(new ApiError(403, 'FORBIDDEN'))
+  api.run.mockRejectedValueOnce(new ApiError(403, 'FORBIDDEN'))
+
+  await model.decide(18, true)
+
+  expect(api.decide).toHaveBeenCalledTimes(1)
+  expect(api.run).toHaveBeenCalledWith('synthetic', 9, expect.any(AbortSignal))
+  expect(model.active.value).toBeUndefined()
+  expect(model.messages.value).toHaveLength(0)
+  expect(model.warning.value).toContain('无权')
+})
 it('never posts expired approval decisions and refreshes instead', async () => {
   await model.send()
   push({ ...approval, payload: { ...approval.payload, expiresAt: '2000-01-01T00:00:00Z' } })
@@ -142,6 +194,30 @@ it('on network loss resumes at the server cursor without restarting the run', as
   expect(stream.mock.calls[1][2]).toBe(2)
   expect(api.start).toHaveBeenCalledTimes(1)
   expect(model.disconnected.value).toBe(false)
+})
+it('reconciles a failed cancellation request from the authoritative run state', async () => {
+  await model.send()
+  api.cancel.mockRejectedValueOnce(new ApiError(409, 'CONFLICT'))
+  api.run.mockResolvedValueOnce({
+    run: { ...run, status: 'CANCELLED' },
+    traceEvents: [
+      {
+        ...trace,
+        type: 'run_finished',
+        seq: 1,
+        payload: { status: 'CANCELLED' },
+      },
+    ],
+    toolCalls: [],
+  })
+
+  await model.stop()
+
+  expect(api.cancel).toHaveBeenCalledTimes(1)
+  expect(api.run).toHaveBeenCalledWith('synthetic', 9, expect.any(AbortSignal))
+  expect(model.runs.value[9].run.status).toBe('CANCELLED')
+  expect(model.active.value).toBeUndefined()
+  expect(model.warning.value).toContain('已停止生成')
 })
 it('drops inaccessible content on a terminal stream refusal and never auto-retries', async () => {
   stream.mockRejectedValueOnce(new ApiError(403))

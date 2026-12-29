@@ -75,6 +75,30 @@ function approvalDetail(expiresAt: string): Schemas['AgentRunDetail'] {
 }
 
 describe('AgentAnswer', () => {
+  it.each(['SUCCEEDED','FAILED'] as const)('uses a terminal %s trace even when tool rows are stale',async(status)=>{
+    const data=approvalDetail('2099-12-29T10:10:00+08:00')
+    data.run.status='SUCCEEDED'
+    const trace={runId:11,createdAt:'2026-12-29T10:00:03+08:00'}
+    data.traceEvents.push(
+      {...trace,seq:3,type:'approval_decided',payload:{approvalId:91,decision:'APPROVED',toolStatus:'APPROVED'}},
+      {...trace,seq:4,type:'tool_result',payload:{toolCallId:31,toolName:'create_task',status,resultSummary:'处理结束'}},
+    )
+    const wrapper=mount(AgentAnswer,{props:{detail:data}})
+    await wrapper.get('[data-action="toggle-trace"]').trigger('click')
+    expect(wrapper.get('.approval-card').text()).toContain(status==='SUCCEEDED'?'执行成功':'执行失败')
+    expect(wrapper.find('[data-action="confirm-approval"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not report an approval as successful when the run ended without a tool outcome',async()=>{
+    const data=approvalDetail('2099-12-29T10:10:00+08:00')
+    data.run.status='SUCCEEDED'
+    const wrapper=mount(AgentAnswer,{props:{detail:data}})
+    await wrapper.get('[data-action="toggle-trace"]').trigger('click')
+    expect(wrapper.get('.approval-card').text()).toContain('未收到执行结果')
+    expect(wrapper.find('[data-action="confirm-approval"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('uses the complete text event over deltas and sanitizes Markdown', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -148,6 +172,19 @@ describe('AgentAnswer', () => {
     expect(wrapper.text()).toContain('确认已超时 · 未执行任何操作')
     expect(wrapper.find('[data-action="confirm-approval"]').exists()).toBe(false)
     expect(wrapper.emitted('expired')).toEqual([[91]])
+  })
+
+  it('renders a cancelled run approval as completed without offering a write action', async () => {
+    const cancelled = approvalDetail('2099-12-29T10:10:00+08:00')
+    cancelled.run.status = 'CANCELLED'
+    cancelled.run.endedAt = '2026-12-29T10:00:03+08:00'
+    const wrapper = mount(AgentAnswer, { props: { detail: cancelled } })
+    await wrapper.get('[data-action="toggle-trace"]').trigger('click')
+
+    expect(wrapper.text()).toContain('已取消 · 未写入任何数据')
+    expect(wrapper.find('[data-action="confirm-approval"]').exists()).toBe(false)
+    expect(wrapper.find('[data-action="reject-approval"]').exists()).toBe(false)
+    expect(wrapper.emitted('decide')).toBeUndefined()
   })
 
   it('keeps historical cards read-only and offers retry for a failed run', async () => {
