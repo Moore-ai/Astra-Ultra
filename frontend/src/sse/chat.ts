@@ -1,6 +1,10 @@
-import { fetchEventSource, type EventSourceMessage, type FetchEventSourceInit } from '@microsoft/fetch-event-source'
+import {
+  fetchEventSource,
+  type EventSourceMessage,
+  type FetchEventSourceInit,
+} from '@microsoft/fetch-event-source'
 import type { components } from '../api/generated'
-import { authHeaders, isRecord, notifyUnauthorized } from '../api/client'
+import { authHeaders, errorCodeFrom, isRecord, notifyUnauthorized, type ErrorCode } from '../api/client'
 
 type Schemas = components['schemas']
 export type ChatEvent = Schemas['ChatEvent']
@@ -72,7 +76,10 @@ export function parseChatEvent(message: Pick<EventSourceMessage, 'event' | 'data
 }
 
 class ChatStreamHttpError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly code?: ErrorCode,
+  ) {
     super(`Chat stream failed with status ${status}`)
     this.name = 'ChatStreamHttpError'
   }
@@ -135,7 +142,7 @@ export function startChatStream(
     if (!closed) {
       close()
       handlers.onError?.(error)
-      if (error.status === 401) notifyUnauthorized(token)
+      if (error.status === 401) notifyUnauthorized(token, error.code)
       else handlers.onForbidden?.()
     }
     return true
@@ -152,6 +159,10 @@ export function startChatStream(
       openWhenHidden: true,
       async onopen(response) {
         if (closed) return
+        if (response.status === 401) {
+          const body = await response.json().catch(() => undefined)
+          throw new ChatStreamHttpError(401, errorCodeFrom(body))
+        }
         if (!response.ok || !isEventStream(response)) throw new ChatStreamHttpError(response.status)
         const reconnect = everOpened
         everOpened = true
@@ -178,19 +189,21 @@ export function startChatStream(
       },
     }
 
-    void source('/api/chat/stream', init).then(() => {
-      // fetch-event-source resolves after onclose. The guard prevents a second
-      // timer when the onclose callback already scheduled the reconnect.
-      if (!closed && !closedByCallback) {
-        handlers.onDisconnected?.()
-        schedule()
-      }
-    }).catch((error: unknown) => {
-      if (!closed && !terminateIfDenied(error)) {
-        handlers.onError?.(error)
-        schedule()
-      }
-    })
+    void source('/api/chat/stream', init)
+      .then(() => {
+        // fetch-event-source resolves after onclose. The guard prevents a second
+        // timer when the onclose callback already scheduled the reconnect.
+        if (!closed && !closedByCallback) {
+          handlers.onDisconnected?.()
+          schedule()
+        }
+      })
+      .catch((error: unknown) => {
+        if (!closed && !terminateIfDenied(error)) {
+          handlers.onError?.(error)
+          schedule()
+        }
+      })
   }
 
   if (options.signal?.aborted) {

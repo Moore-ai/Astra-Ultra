@@ -9,11 +9,11 @@ import AppIcon from './components/AppIcon.vue'
 const auth = useAuth()
 const router = useRouter()
 const route = useRoute()
-const unsubscribe = onUnauthorized((token) => {
+const unsubscribe = onUnauthorized((token, reason) => {
   // 身份恢复由路由守卫处理。过期的旧请求不能清掉刚登录的新会话。
   if (!auth.user || auth.token !== token) return
   auth.clear()
-  void router.replace({ name: 'login', query: { reason: 'expired' } })
+  void router.replace({ name: 'login', query: { reason } })
 })
 onBeforeUnmount(unsubscribe)
 function retry() {

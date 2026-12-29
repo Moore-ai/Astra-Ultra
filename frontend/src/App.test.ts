@@ -256,6 +256,38 @@ it('does not restore a disabled account or show messages from the previous sessi
   expect(api.conversations).not.toHaveBeenCalled()
 })
 
+it('only shows the disabled login notice for a verified disabled account', async () => {
+  vi.mocked(api.login).mockRejectedValueOnce(new ApiError(401, 'AUTH_ACCOUNT_DISABLED'))
+  await open('/login')
+  await submit()
+  expect(view.get('[role=alert]').text()).toContain('账号已停用')
+  expect(sessionStorage.getItem(sessionKey)).toBeNull()
+})
+
+it('distinguishes a disabled restored session from an expired one', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  vi.mocked(api.me).mockRejectedValueOnce(new ApiError(401, 'AUTH_ACCOUNT_DISABLED'))
+  await open('/messages')
+  expect(router.currentRoute.value.fullPath).toBe('/login?reason=disabled')
+  expect(sessionStorage.getItem(sessionKey)).toBeNull()
+  expect(api.conversations).not.toHaveBeenCalled()
+})
+
+it('handles disabled accounts on authenticated requests without leaking the previous conversation', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  apiClient.defaults.adapter = async (config) => ({
+    config,
+    status: 401,
+    statusText: 'Unauthorized',
+    headers: {},
+    data: { code: 'AUTH_ACCOUNT_DISABLED', message: 'disabled', requestId: 'test' },
+  })
+  await open('/messages?cid=4')
+  expect(router.currentRoute.value.fullPath).toBe('/login?reason=disabled')
+  expect(sessionStorage.getItem(sessionKey)).toBeNull()
+  expect(view.text()).not.toContain(item.name)
+})
+
 it('restores the selected page and keeps its position when selecting a conversation', async () => {
   sessionStorage.setItem(sessionKey, login.token)
   vi.mocked(api.conversations).mockResolvedValueOnce({ ...empty, page: 2, total: 21, items: [item] })

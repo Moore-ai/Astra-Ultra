@@ -52,10 +52,12 @@ export const useAuth = defineStore('auth', () => {
         }
         user.value = profile
       })
-      .catch((error): undefined => {
+      .catch((error): 'disabled' | undefined => {
         if (current !== token.value) return
-        if (error instanceof ApiError && [401, 403].includes(error.status)) clear()
-        else unavailable.value = true
+        if (error instanceof ApiError && [401, 403].includes(error.status)) {
+          clear()
+          if (error.status === 401 && error.code === 'AUTH_ACCOUNT_DISABLED') return 'disabled'
+        } else unavailable.value = true
       })
       .finally(() => {
         restoring.value = false

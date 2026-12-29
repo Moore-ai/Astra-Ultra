@@ -6,7 +6,8 @@ import { onUnauthorized } from '../api/client'
 vi.mock('@microsoft/fetch-event-source', () => ({ fetchEventSource: vi.fn() }))
 
 const source = vi.mocked(fetchEventSource)
-const response = (status = 200) => new Response(null, { status, headers: { 'content-type': 'text/event-stream' } })
+const response = (status = 200) =>
+  new Response(null, { status, headers: { 'content-type': 'text/event-stream' } })
 
 const payload = {
   conversationId: 4,
@@ -26,13 +27,21 @@ describe('chat SSE client', () => {
     source.mockImplementation(async (_input, options) => {
       eventOptions = options
       await options.onopen?.(response())
-      options.onmessage?.({ event: 'message.created', data: JSON.stringify(payload), id: '', retry: undefined })
+      options.onmessage?.({
+        event: 'message.created',
+        data: JSON.stringify(payload),
+        id: '',
+        retry: undefined,
+      })
     })
     const onEvent = vi.fn()
     const stream = startChatStream('jwt-token', { onEvent })
 
     await Promise.resolve()
-    expect(eventOptions?.headers).toMatchObject({ Authorization: 'Bearer jwt-token', Accept: 'text/event-stream' })
+    expect(eventOptions?.headers).toMatchObject({
+      Authorization: 'Bearer jwt-token',
+      Accept: 'text/event-stream',
+    })
     expect(onEvent).toHaveBeenCalledWith({ type: 'message.created', payload })
     stream.close()
   })
@@ -70,39 +79,64 @@ describe('chat SSE client', () => {
     stream.close()
   })
 
-  it.each([401, 403])('settles and never reconnects after HTTP %i, including after a disconnect', async status => {
-    vi.useFakeTimers()
+  it('preserves the authenticated disabled reason when the stream handshake is rejected', async () => {
     const expired = vi.fn()
     const unsubscribe = onUnauthorized(expired)
-    const forbidden = vi.fn()
-    const error = vi.fn()
-    let attempt = 0
     source.mockImplementation(async (_url, options) => {
-      if (++attempt === 1) {
-        await options.onopen?.(response())
-        options.onclose?.()
-        return
-      }
-      try {
-        await options.onopen?.(new Response(null, {status, headers:{'content-type':'application/json'}}))
-      } catch (failure) {
-        options.onerror?.(failure)
-      }
+      await options.onopen?.(
+        new Response(
+          JSON.stringify({ code: 'AUTH_ACCOUNT_DISABLED', message: 'disabled', requestId: 'test' }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        ),
+      )
     })
-    const handle = startChatStream('test-session', {onForbidden:forbidden,onError:error})
-    const settled = vi.fn()
-    void handle.done.then(settled)
     try {
-      await vi.advanceTimersByTimeAsync(90_000)
-      expect(source).toHaveBeenCalledTimes(2)
-      expect(settled).toHaveBeenCalledOnce()
-      expect(error).toHaveBeenCalledOnce()
-      expect(expired).toHaveBeenCalledTimes(status === 401 ? 1 : 0)
-      expect(forbidden).toHaveBeenCalledTimes(status === 403 ? 1 : 0)
-      expect(source.mock.calls[1][1].signal?.aborted).toBe(true)
+      await startChatStream('test-session', {}).done
+      expect(expired).toHaveBeenCalledWith('test-session', 'disabled')
+      expect(source).toHaveBeenCalledOnce()
     } finally {
-      handle.close()
       unsubscribe()
     }
   })
+
+  it.each([401, 403])(
+    'settles and never reconnects after HTTP %i, including after a disconnect',
+    async (status) => {
+      vi.useFakeTimers()
+      const expired = vi.fn()
+      const unsubscribe = onUnauthorized(expired)
+      const forbidden = vi.fn()
+      const error = vi.fn()
+      let attempt = 0
+      source.mockImplementation(async (_url, options) => {
+        if (++attempt === 1) {
+          await options.onopen?.(response())
+          options.onclose?.()
+          return
+        }
+        try {
+          await options.onopen?.(
+            new Response(null, { status, headers: { 'content-type': 'application/json' } }),
+          )
+        } catch (failure) {
+          options.onerror?.(failure)
+        }
+      })
+      const handle = startChatStream('test-session', { onForbidden: forbidden, onError: error })
+      const settled = vi.fn()
+      void handle.done.then(settled)
+      try {
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(source).toHaveBeenCalledTimes(2)
+        expect(settled).toHaveBeenCalledOnce()
+        expect(error).toHaveBeenCalledOnce()
+        expect(expired).toHaveBeenCalledTimes(status === 401 ? 1 : 0)
+        expect(forbidden).toHaveBeenCalledTimes(status === 403 ? 1 : 0)
+        expect(source.mock.calls[1][1].signal?.aborted).toBe(true)
+      } finally {
+        handle.close()
+        unsubscribe()
+      }
+    },
+  )
 })

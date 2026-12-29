@@ -17,6 +17,7 @@ const errorCodes: ReadonlySet<string> = new Set([
   'VALIDATION_ERROR',
   'UNAUTHORIZED',
   'TOKEN_EXPIRED',
+  'AUTH_ACCOUNT_DISABLED',
   'FORBIDDEN',
   'NOT_FOUND',
   'CONFLICT',
@@ -156,7 +157,7 @@ function isNull(value: unknown): value is null {
   return value === null
 }
 
-function errorCodeFrom(value: unknown): ErrorCode | undefined {
+export function errorCodeFrom(value: unknown): ErrorCode | undefined {
   if (
     !isRecord(value) ||
     !isErrorCode(value.code) ||
@@ -226,14 +227,16 @@ function readSuccessData<T>(response: AxiosResponse<unknown>, guard: ValueGuard<
   return value.data
 }
 
-const expiryHandlers = new Set<(token: string) => void>()
-export function onUnauthorized(handle: (token: string) => void) {
+type SessionFailure = (token: string, reason: 'expired' | 'disabled') => void
+const expiryHandlers = new Set<SessionFailure>()
+export function onUnauthorized(handle: SessionFailure) {
   expiryHandlers.add(handle)
   return () => expiryHandlers.delete(handle)
 }
 
-export function notifyUnauthorized(token: string) {
-  for (const handle of expiryHandlers) handle(token)
+export function notifyUnauthorized(token: string, code?: ErrorCode) {
+  for (const handle of expiryHandlers)
+    handle(token, code === 'AUTH_ACCOUNT_DISABLED' ? 'disabled' : 'expired')
 }
 
 export async function request<T>(config: AxiosRequestConfig, guard: ValueGuard<T>): Promise<T> {
@@ -248,7 +251,7 @@ export async function request<T>(config: AxiosRequestConfig, guard: ValueGuard<T
       typeof header === 'string' &&
       header.startsWith('Bearer ')
     ) {
-      notifyUnauthorized(header.slice(7))
+      notifyUnauthorized(header.slice(7), error.code)
     }
     throw error
   }

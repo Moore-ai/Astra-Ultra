@@ -47,8 +47,10 @@ async function submit() {
       await router.replace(loginDestination(router, route.query.redirect, auth.user.role))
     } else error.value = notices.disabled
   } catch (failure) {
-    if (failure instanceof ApiError && failure.status === 401) error.value = '账号或密码错误，请重试。'
-    else if (failure instanceof ApiError && failure.status === 429) error.value = '登录过于频繁，请稍后重试。'
+    if (failure instanceof ApiError && failure.status === 401) {
+      error.value = failure.code === 'AUTH_ACCOUNT_DISABLED' ? notices.disabled : '账号或密码错误，请重试。'
+    } else if (failure instanceof ApiError && failure.status === 429)
+      error.value = '登录过于频繁，请稍后重试。'
     else error.value = '登录失败，请稍后重试。'
   } finally {
     busy.value = false
