@@ -21,6 +21,8 @@ for (const width of [1440, 1024]) {
     const writes: string[] = []
     page.on('pageerror', (e) => errors.push(e.message))
     let skill: S['Skill'] | undefined
+    let skillUpdateFailures = 1
+    let modelSaveFailures = 1
     let config: S['ModelConfigView'] = {
       baseUrl: 'https://model.example.test/v1',
       model: 'synthetic-chat',
@@ -38,6 +40,8 @@ for (const width of [1440, 1024]) {
       const method = req.method()
       const ok = (data: unknown) =>
         route.fulfill({ json: { code: 'OK', message: '成功', data, requestId: 'mock' } })
+      const fail = (status: number, code: string, message: string) =>
+        route.fulfill({ status, json: { code, message, requestId: 'mock' } })
       expect(req.headers().authorization).toBe('Bearer synthetic')
       if (path === '/api/auth/me') return ok(admin)
       if (method !== 'GET') writes.push(method + ' ' + path)
@@ -50,6 +54,10 @@ for (const width of [1440, 1024]) {
         return ok(skill)
       }
       if (path === '/api/admin/skills/6' && method === 'PUT' && skill) {
+        if (skillUpdateFailures > 0) {
+          skillUpdateFailures -= 1
+          return fail(400, 'BAD_REQUEST', '服务端校验失败')
+        }
         skill = { ...skill, ...req.postDataJSON() }
         return ok(skill)
       }
@@ -67,6 +75,10 @@ for (const width of [1440, 1024]) {
         const data = req.postDataJSON()
         expect(data).not.toHaveProperty('apiKey')
         expect(data.model).toBe('synthetic-v2')
+        if (modelSaveFailures > 0) {
+          modelSaveFailures -= 1
+          return fail(400, 'BAD_REQUEST', '服务端校验失败')
+        }
         config = { ...config, ...data }
         return ok(config)
       }
@@ -95,6 +107,11 @@ for (const width of [1440, 1024]) {
     await action('save-skill').click()
     await action('edit-skill').click()
     await page.locator('#skill-name').fill('园区进展')
+    await page.locator('#skill-promptTemplate').fill('编辑失败后仍应保留的提示词草稿。')
+    await action('save-skill').click()
+    await expect(page.getByTestId('editor-server-error')).toContainText('保存失败')
+    await expect(page.locator('#skill-promptTemplate')).toHaveValue('编辑失败后仍应保留的提示词草稿。')
+    await expect(page.locator('[data-modal="skill-editor"]')).toHaveCount(1)
     await action('save-skill').click()
     await page.getByRole('button', { name: '停用 园区进展' }).click()
     const skillCancel = page.getByRole('button', { name: '取消', exact: true })
@@ -128,8 +145,11 @@ for (const width of [1440, 1024]) {
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('save-confirm-dialog')).toHaveCount(0)
     await expect(action('save-model-config')).toBeFocused()
-    expect(writes).toHaveLength(4)
+    expect(writes).toHaveLength(5)
     await action('save-model-config').click()
+    await action('confirm-save-model-config').click()
+    await expect(page.getByTestId('model-save-error-dialog')).toContainText('保存失败')
+    await expect(page.getByTestId('save-confirm-dialog')).toHaveCount(1)
     await action('confirm-save-model-config').click()
     await expect(page.getByText('模型配置已保存', { exact: true })).toBeVisible()
     await page.reload()
@@ -137,8 +157,10 @@ for (const width of [1440, 1024]) {
     expect(writes).toEqual([
       'POST /api/admin/skills',
       'PUT /api/admin/skills/6',
+      'PUT /api/admin/skills/6',
       'PATCH /api/admin/skills/6/enabled',
       'POST /api/admin/model-config/test',
+      'PUT /api/admin/model-config',
       'PUT /api/admin/model-config',
     ])
     expect(errors).toEqual([])

@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { components } from '../api/generated'
+import { ApiError } from '../api/client'
 import ModelView from './ModelView.vue'
 import { useAuth } from '../stores/auth'
 
@@ -153,6 +154,22 @@ describe('ModelView', () => {
     expect(view.get('[data-testid="connection-result"]').text()).not.toContain('raw-upstream-exception')
     expect(view.get('[data-testid="connection-result"]').text()).toContain('模型连通性测试失败')
     expect(api.updateModelConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps a temporary key in the draft but never echoes it after a save failure', async () => {
+    const { view } = await mountView()
+    api.updateModelConfig.mockRejectedValueOnce(new ApiError(500))
+
+    await view.get('[data-action="change-api-key"]').trigger('click')
+    await view.get('#model-api-key').setValue('synthetic-key-draft')
+    await view.get('[data-testid="model-config-form"]').trigger('submit')
+    await view.get('[data-action="confirm-save-model-config"]').trigger('click')
+    await flushPromises()
+
+    expect((view.get('#model-api-key').element as HTMLInputElement).value).toBe('synthetic-key-draft')
+    expect(view.get('[data-testid="model-save-error-dialog"]').text()).toContain('保存失败')
+    expect(view.get('[data-testid="model-save-error-dialog"]').text()).not.toContain('synthetic-key-draft')
+    expect(view.get('[data-testid="save-confirm-dialog"]').text()).not.toContain('synthetic-key-draft')
   })
 
   it('requires confirmation, omits an unchanged key, and clears temporary input after save', async () => {

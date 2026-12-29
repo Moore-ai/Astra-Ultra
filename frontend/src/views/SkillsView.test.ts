@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { components } from '../api/generated'
+import { ApiError } from '../api/client'
 import SkillsView from './SkillsView.vue'
 import { useAuth } from '../stores/auth'
 
@@ -132,6 +133,31 @@ describe('SkillsView', () => {
     expect(apiMocks.createSkill).toHaveBeenCalledTimes(1)
     expect(save.attributes('disabled')).toBeDefined()
     resolveSave({ ...firstSkill, id: 9, name: '新建技能' })
+    await flushPromises()
+    expect(view.text()).toContain('已创建 Skill')
+  })
+
+  it('keeps the prompt draft after server validation failure and does not report success', async () => {
+    const view = mountView()
+    await flushPromises()
+    await view.get('[data-action="create-skill"]').trigger('click')
+    const dialog = view.get('[data-modal="skill-editor"]')
+    await dialog.get('#skill-name').setValue('服务端校验')
+    await dialog.get('#skill-description').setValue('保留草稿')
+    await dialog.get('#skill-promptTemplate').setValue('保留这段提示词草稿，等待修正后重试。')
+    await dialog.get('input[type="checkbox"]').setValue(true)
+    apiMocks.createSkill.mockRejectedValueOnce(new ApiError(400, 'BAD_REQUEST'))
+
+    await dialog.get('[data-action="save-skill"]').trigger('click')
+    await flushPromises()
+
+    expect(view.get('[data-testid="editor-server-error"]').text()).toContain('保存失败，请检查填写内容')
+    expect((view.get('#skill-name').element as HTMLInputElement).value).toBe('服务端校验')
+    expect((view.get('#skill-promptTemplate').element as HTMLTextAreaElement).value).toBe('保留这段提示词草稿，等待修正后重试。')
+    expect(view.find('.notice').exists()).toBe(false)
+    expect(view.find('[data-modal="skill-editor"]').exists()).toBe(true)
+
+    await dialog.get('[data-action="save-skill"]').trigger('click')
     await flushPromises()
     expect(view.text()).toContain('已创建 Skill')
   })
