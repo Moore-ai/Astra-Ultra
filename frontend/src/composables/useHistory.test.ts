@@ -47,6 +47,19 @@ it('clears cached history and cancels recovery on a permission denial', async ()
   expect(h.connected.value).toBe(false)
 })
 
+it('terminates the room when history becomes hidden as a 404', async () => {
+  const denied = vi.fn()
+  list.mockResolvedValueOnce(page([11])).mockRejectedValueOnce(new ApiError(404, 'NOT_FOUND'))
+  const h = scope.run(() => useHistory(4, { token: 'test', onForbidden: denied }))!
+  await vi.waitFor(() => expect(h.messages.value.length).toBe(1))
+
+  await h.loadNewer()
+
+  expect(denied).toHaveBeenCalledWith('conversation')
+  expect(h.messages.value).toEqual([])
+  expect(h.connected.value).toBe(false)
+})
+
 it('does not skip intervening messages when a send completes before a reconnect', async () => {
   const h = scope.run(() => useHistory(4, { token: 'test', autoStart: false }))!
   list

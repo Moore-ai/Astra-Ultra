@@ -171,8 +171,9 @@ export function useHistory(conversationId: Source<number>, options: UseHistoryOp
   }
 
   function failPage(reason: unknown, message: string) {
-    if (reason instanceof ApiError && reason.status === 403) deny('conversation')
-    else error.value = message
+    if (reason instanceof ApiError && [403, 404].includes(reason.status)) {
+      deny('conversation')
+    } else error.value = message
   }
 
   async function loadInitial(): Promise<void> {

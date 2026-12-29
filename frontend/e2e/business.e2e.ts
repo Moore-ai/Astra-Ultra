@@ -384,6 +384,94 @@ for (const width of [1440, 1024]) {
     await capture(page, 'stream')
   })
 
+  test(`formal chat SSE reconnect backfills pages once and stops on permission loss at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.clock.install()
+    const api = await installBusinessApi(page)
+    const recovered = [
+      makeMessage(4, colleagueSummary, '断线期间收到的第一条消息。'),
+      makeMessage(5, colleagueSummary, '断线期间收到的第二条消息。'),
+    ]
+    const initial = [
+      makeMessage(1, colleagueSummary, '大家好，今晚的保障安排已经确认了吗？'),
+      makeMessage(2, currentSummary, '已确认人员安排，值班期间请留意告警。'),
+      makeMessage(3, colleagueSummary, '晚间窗口调整，已同步值班安排。'),
+    ]
+    const cursors: string[] = []
+    let streamAttempts = 0
+    await page.route('**/api/chat/stream', async (route) => {
+      streamAttempts += 1
+      if (streamAttempts <= 2) {
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: ': heartbeat\n\n',
+        })
+      }
+      return fail(route, 403, 'FORBIDDEN')
+    })
+    await page.route('**/api/conversations/4/messages**', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      const after = new URL(route.request().url()).searchParams.get('afterId')
+      if (!after) {
+        return route.fulfill({
+          json: ok({
+            items: initial,
+            hasMore: false,
+            nextBeforeId: 1,
+            nextAfterId: 3,
+          } satisfies S['MessagePage']),
+        })
+      }
+      cursors.push(after)
+      if (after === '3') {
+        return route.fulfill({
+          json: ok({
+            items: [recovered[0]],
+            hasMore: true,
+            nextBeforeId: 3,
+            nextAfterId: 4,
+          } satisfies S['MessagePage']),
+        })
+      }
+      if (after === '4') {
+        return route.fulfill({
+          json: ok({
+            items: [recovered[1]],
+            hasMore: false,
+            nextBeforeId: 4,
+            nextAfterId: 5,
+          } satisfies S['MessagePage']),
+        })
+      }
+      api.unexpected.push(`GET /api/conversations/4/messages?afterId=${after}`)
+      return fail(route, 409, 'CONFLICT')
+    })
+
+    await page.goto('/login')
+    await page.locator('#account').fill(currentUser.account)
+    await page.locator('#password').fill(syntheticPassword)
+    await page.locator('#password').press('Enter')
+    await expect(page).toHaveURL(/\/work$/)
+    await page.goto('/messages?cid=4')
+
+    await expect(page.getByText(initial[0].content, { exact: true })).toHaveCount(1)
+    await page.clock.fastForward(1_000)
+    for (const message of recovered) {
+      await expect(page.getByText(message.content, { exact: true })).toHaveCount(1)
+    }
+    expect(cursors).toEqual(['3', '4'])
+    expect(api.unexpected).toEqual([])
+
+    await page.clock.fastForward(1_000)
+    await expect(page.getByRole('alert')).toContainText('当前账号无权查看会话。')
+    await expect(page.locator('textarea')).toHaveCount(0)
+    await expect(page.getByText(recovered[0].content, { exact: true })).toHaveCount(0)
+    await expect(page.getByText(recovered[1].content, { exact: true })).toHaveCount(0)
+    await page.clock.fastForward(60_000)
+    expect(api.unexpected).toEqual([])
+    expect(streamAttempts).toBe(3)
+  })
+
   test(`synthetic business flows at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     const pageErrors: string[] = []
