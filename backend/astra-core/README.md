@@ -41,7 +41,7 @@
 ## 系统管理事务与保护
 
 - 状态/角色变更与对应审计（`ACCOUNT_ENABLED`/`ACCOUNT_DISABLED`/`ACCOUNT_ROLE_CHANGED`）在同一个 `@Transactional` 内；审计写入失败时账号变更回滚。
-- 目标行 `SELECT ... FOR UPDATE`，最后管理员判断同时锁定启用管理员行，降低并发移除风险。
+- 加锁顺序：可能减少启用管理员数量的操作（停用账号、角色改为非 ADMIN）先按 id 升序锁定启用管理员集合，再锁目标账号；启用/提升等不减少管理员的操作只锁目标账号。并发自降级或“角色降级 + 停用”并发时一笔成功、一笔 409，不出现死锁 500。
 - 保护规则：内置管理员不可停用；当前登录账号不可停用；不能移除最后一个启用中的 `ADMIN`。
 - 用户/角色变更不主动吊销 JWT；生产 `JwtAuthenticationFilter` 每次请求通过 `CurrentUserProvider.requireActive` 重新读库，因此旧令牌下一次请求即按当前状态/角色处理（停用 401、角色不再满足路由 403）。
 - 审计 `detail` 仅输出 `changedFields`、`status`、`reasonCode`、`toolName`、`latencyMs`、`affectedCount`；正文、令牌、密钥等其他字段不返回。审计查询为特殊只读接口，不写审计。
@@ -62,6 +62,7 @@ mvn -B "-Dastra.containers=true" "-Dapi.version=1.43" verify    # 含真实 MySQ
 - `AuthChatHttpMysqlTest`：MockMvc + 测试 JWT 过滤器（`support/CoreTestSecurityConfiguration`，镜像 app 安全链）：登录成功/凭据错误/停用/过期 token、错误信封 requestId、管理员 403（含 SSE 不建流）、非成员 404、HTTP 重放与 409、SSE 建流与提交后 `message.created` 推送。
 - `AdminHttpMysqlTest`：管理员列表/统计/筛选/分页；401/403；启停与角色修改；旧令牌即时生效；内置管理员/当前账号/最后管理员保护；无效请求；审计筛选分页、只读与敏感 detail 过滤。
 - `AdminAuditFailureMysqlTest`：注入失败的 `AuditService`，验证状态和角色变更在审计写入异常时回滚且不留下审计行。
+- `AdminConcurrencyMysqlTest`：真实 MySQL 下在 `lockActiveAdmins` 入口设置同步屏障，覆盖两位管理员同时自降级、角色降级与停用并发；验证一笔 200、一笔 409 CONFLICT、无 500，保留 1 位启用管理员、仅新增 1 条成功审计，并核对旧令牌权限变化。
 
 ## 真实应用 / 生产安全链验证（2026-12-30）
 

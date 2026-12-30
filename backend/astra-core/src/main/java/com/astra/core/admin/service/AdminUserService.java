@@ -21,7 +21,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -75,6 +74,10 @@ public class AdminUserService {
   public AdminUser changeStatus(CurrentUser actor, long userId,
                                 CurrentUser.AccountStatus newStatus, String requestId) {
     CurrentUser admin = guard.requireAdmin(actor);
+    // 统一加锁顺序：可能减少启用管理员的操作先锁启用管理员集合（id 升序），再锁目标账号。
+    // 避免两个管理员同时自降级/停用时，各自先持目标锁再互相等待启用管理员行而死锁。
+    List<IamUser> activeAdmins = newStatus == CurrentUser.AccountStatus.DISABLED
+        ? lockActiveAdmins() : List.of();
     IamUser target = lockTarget(userId);
     if (newStatus == CurrentUser.AccountStatus.DISABLED) {
       if (Boolean.TRUE.equals(target.getIsBuiltin())) {
@@ -83,7 +86,7 @@ public class AdminUserService {
       if (target.getId() == admin.userId()) {
         throw new BusinessException(ErrorCode.CONFLICT, "不能停用当前登录账号");
       }
-      if (isActiveAdmin(target) && lockActiveAdmins().size() <= 1) {
+      if (isActiveAdmin(target) && activeAdmins.size() <= 1) {
         throw new BusinessException(ErrorCode.CONFLICT, "至少保留一个启用的系统管理员账号");
       }
     }
@@ -105,13 +108,16 @@ public class AdminUserService {
   public AdminUser changeRole(CurrentUser actor, long userId, CurrentUser.Role newRole,
                               String requestId) {
     CurrentUser admin = guard.requireAdmin(actor);
+    // 角色调整为非 ADMIN 可能减少启用管理员；先锁启用管理员集合，再锁目标，顺序与降级/停用一致。
+    List<IamUser> activeAdmins = newRole == CurrentUser.Role.ADMIN
+        ? List.of() : lockActiveAdmins();
     IamUser target = lockTarget(userId);
     String oldRole = target.getRole();
     if (newRole.name().equals(oldRole)) {
       return view(target);
     }
     if (isActiveAdmin(target) && newRole != CurrentUser.Role.ADMIN
-        && lockActiveAdmins().size() <= 1) {
+        && activeAdmins.size() <= 1) {
       throw new BusinessException(ErrorCode.CONFLICT, "至少保留一个启用的系统管理员账号");
     }
     target.setRole(newRole.name());
@@ -210,11 +216,8 @@ public class AdminUserService {
 
   private List<IamUser> lockActiveAdmins() {
     List<IamUser> admins = users.lockActiveAdmins();
-    if (admins == null || admins.isEmpty()) {
-      // 调用方已持有目标行锁；返回空列表会让保护条件失败（<=1），符合不放走最后管理员的语义。
-      return List.of();
-    }
-    return admins;
+    // 查询固定 ORDER BY id；可能减少启用管理员的路径必须先调用本方法，再锁目标账号。
+    return admins == null ? List.of() : admins;
   }
 
   private void validatePaging(int page, int pageSize) {
