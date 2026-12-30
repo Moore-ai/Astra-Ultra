@@ -112,6 +112,17 @@ describe('ModelView', () => {
     expect(view.find('[data-action="restore-model-config"]').exists()).toBe(true)
   })
 
+  it('recognizes an unconfigured view even when the server defaults updatedAt', async () => {
+    const { view } = await mountView({
+      ...unconfigured,
+      updatedAt: '2026-12-30T18:00:00+08:00',
+    })
+
+    expect(view.find('[data-testid="unconfigured-notice"]').exists()).toBe(true)
+    expect(view.get('[data-testid="model-status"]').text()).toContain('未配置')
+    expect(view.get('[data-testid="model-meta"]').text()).toContain('尚未配置')
+  })
+
   it('never renders a plaintext key if a response violates the redaction contract', async () => {
     const { view } = await mountView({ ...configured, apiKeyMasked: 'sk-live-unit-secret' })
 

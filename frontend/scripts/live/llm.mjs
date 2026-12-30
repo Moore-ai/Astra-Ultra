@@ -80,12 +80,16 @@ function lastUserContent(messages) {
 function responsePlan(body) {
   const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_MODEL
   const messages = Array.isArray(body.messages) ? body.messages : []
+  // Test-only probe: a Skill that allows only a read tool must still reject a
+  // write-tool call chosen by the model.  The special marker makes this local
+  // stub propose create_task even when the runtime did not offer that tool.
+  const forcedToolProbe = lastUserContent(messages).includes('M4越权演练')
 
   // The first real Agent call proposes the one valid, visible seeded task.  Once Spring feeds the
   // approval result back as a tool transcript, the next call is a normal terminal answer.  This
   // makes approve, reject, cancel/retry, and duplicate approval clicks exercise Spring's real
   // state machine rather than a browser-side fixture.
-  if (hasCreateTask(body.tools) && !hasToolTranscript(messages)) {
+  if ((hasCreateTask(body.tools) || forcedToolProbe) && !hasToolTranscript(messages)) {
     return {
       model,
       delayMs: lastUserContent(messages).includes('延时') ? 4000 : 0,

@@ -133,10 +133,12 @@ async function configure() {
   expect(response.status(), 'stub config').toBe(200)
 }
 try {
-  const adminOnly = args.length === 1 && args[0] === 'admin'
+  const adminFlows = ['admin', 'm4extra']
+  const adminOnly = args.length > 0 && args.every((name) => adminFlows.includes(name))
   await login(adminOnly ? 'LIVE013' : 'LIVE011')
   for (const name of args.length ? args : ['chat', 'workbench', 'agent']) {
-    if (!adminOnly && !['chat', 'workbench', 'agent'].includes(name)) throw new Error('Run admin separately')
+    if (!adminOnly && !['chat', 'workbench', 'agent'].includes(name))
+      throw new Error('Run admin or m4extra separately')
     if (name === 'agent') await configure()
     const flow = await import('./' + name + '.mjs')
     try {

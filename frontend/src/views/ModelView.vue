@@ -122,7 +122,7 @@ const displayMaskedKey = computed(() => {
 
 const metaText = computed(() => {
   const snapshot = savedSnapshot.value
-  if (!snapshot.updatedAt) return '尚未配置'
+  if (!snapshot.hasApiKey) return '尚未配置'
   const updated = formatDateTime(snapshot.updatedAt)
   const by = snapshot.updatedByName ? ` · 更新人 ${snapshot.updatedByName}` : ''
   return `最近更新 ${updated}${by}`
@@ -131,7 +131,7 @@ const metaText = computed(() => {
 const status = computed(() => {
   if (loading.value && !loaded.value) return { label: '加载中…', tone: 'muted' }
   if (testing.value) return { label: '测试中…', tone: 'info' }
-  if (!hasApiKey.value && !savedSnapshot.value.updatedAt) return { label: '未配置', tone: 'muted' }
+  if (!hasApiKey.value) return { label: '未配置', tone: 'muted' }
   if (testResult.value?.success) {
     const latency = testResult.value.latencyMs == null ? '' : ` · ${testResult.value.latencyMs} ms`
     return { label: `连接正常${latency}`, tone: 'ok' }
@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
           </span>
         </header>
 
-        <div v-if="!hasApiKey && !savedSnapshot.updatedAt" class="info-banner" role="status" data-testid="unconfigured-notice">
+        <div v-if="!hasApiKey" class="info-banner" role="status" data-testid="unconfigured-notice">
           <AppIcon name="alert" />尚未配置模型服务。保存配置后，业务用户才能使用 AI 助手。
         </div>
 
