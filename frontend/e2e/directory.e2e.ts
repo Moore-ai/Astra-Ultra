@@ -125,8 +125,24 @@ for (const width of [1440, 1024]) {
       const row = page.locator('[data-user-id="12"]')
       await expect(page.locator('[data-user-id="13"] [data-action="message"]')).toBeDisabled()
       await page.locator('[data-department="2"]').click()
+      await expect(page).toHaveURL((url) => url.searchParams.get('dept') === '2')
+      await expect(page.locator('[data-user-id="13"]')).toBeVisible()
       await expect(page.locator('[data-user-id="7"]')).toHaveCount(0)
-      await page.getByLabel('搜索通讯录').fill('林昕')
+      // A missing row can also mean the previous list is still loading.
+      // Wait for the debounced query before opening a profile on the new list.
+      const [filtered] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return (
+            url.pathname === '/api/directory/users' &&
+            url.searchParams.get('departmentId') === '2' &&
+            url.searchParams.get('q') === '林昕'
+          )
+        }),
+        page.getByLabel('搜索通讯录').fill('林昕'),
+      ])
+      expect(filtered.status()).toBe(200)
+      await expect(page.locator('.directory')).toHaveAttribute('aria-busy', 'false')
       await expect(page.locator('[data-user-id="13"]')).toHaveCount(0)
       await expect(page.locator('[data-department="all"]')).toContainText('3')
       await expect(row).toBeVisible()
