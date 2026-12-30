@@ -21,7 +21,7 @@ export async function workbench({ page, expect, snap, sql, ids }) {
 
   // Resolve display codes from the database instead of assuming seed business
   // numbers.  The codes are also the stable labels used by the detail page.
-  const event = sql(`SELECT id, code FROM wb_event WHERE id = ${eventId}`)[0]
+  const event = sql(`SELECT id, code, title FROM wb_event WHERE id = ${eventId}`)[0]
   const question = sql(
     `SELECT id, code, event_id, source_conversation_id, status FROM wb_question_thread WHERE id = ${questionId}`,
   )[0]
@@ -98,7 +98,14 @@ export async function workbench({ page, expect, snap, sql, ids }) {
   ).toHaveCount(1)
   await relatedEventLink.click()
   await expect(page).toHaveURL(new RegExp(`/work/event/${eventId}(?:[?&].*)?$`))
-  await expect(page.locator('.work-detail')).toBeVisible()
+  // The container exists while the detail skeleton is still showing.  Wait for
+  // the real heading and the completed load before looking for source buttons.
+  const detail = page.locator('.work-detail')
+  await expect(detail).toBeVisible()
+  const heading = detail.locator('.headline h1')
+  await expect(heading).toBeVisible({ timeout: 15_000 })
+  await expect(heading).toHaveText(event[2])
+  await expect(detail).toHaveAttribute('aria-busy', 'false')
 
   const messageCode = sourceMessage[1]
   const questionCode = question[1]
@@ -106,19 +113,18 @@ export async function workbench({ page, expect, snap, sql, ids }) {
 
   // The detail page intentionally collapses long evidence/question sections.
   // Expand whichever section contains the source before clicking it.
-  let sourceButton = findSourceButton()
-  if ((await sourceButton.count()) === 0) {
+  if ((await findSourceButton().count()) === 0) {
     const more = page.getByRole('button', { name: /展开其余 \d+ 条/ })
     for (let index = 0; index < (await more.count()); index += 1) {
       if (await more.nth(index).isVisible()) await more.nth(index).click()
     }
-    sourceButton = findSourceButton()
   }
-  expect(
-    await sourceButton.count(),
+  const sourceButton = findSourceButton().first()
+  await expect(
+    sourceButton,
     'event detail must expose the requested source-message citation',
-  ).toBeGreaterThan(0)
-  await sourceButton.first().click()
+  ).toBeVisible({ timeout: 15_000 })
+  await sourceButton.click()
 
   const sourceDialog = page.locator('dialog.source-message-modal')
   await expect(sourceDialog).toBeVisible()
@@ -201,6 +207,8 @@ export async function workbench({ page, expect, snap, sql, ids }) {
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   await expect(page.locator('.work-detail')).toBeVisible()
+  await expect(page.locator('.work-detail')).toHaveAttribute('aria-busy', 'false')
+  await expect(page.locator('.work-detail .headline h1')).toHaveText(event[2])
   const refreshedTaskRow = page.locator(`[data-task-id="${taskId}"]`)
   await expect(refreshedTaskRow).toBeVisible()
   await expect(refreshedTaskRow.locator('.personal-todo')).toContainText(todoText)

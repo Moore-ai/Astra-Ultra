@@ -140,10 +140,13 @@ try {
     if (name === 'agent') await configure()
     const flow = await import('./' + name + '.mjs')
     try {
-      await flow[name]({ page, expect, snap, sql, ids, login })
+      await flow[name]({ page, expect, snap, sql, ids, login, password, baseURL, width })
     } finally {
       if (adminOnly)
-        sql("UPDATE iam_user SET status='ACTIVE',role='FRONTLINE' WHERE id=12 AND account='LIVE012'")
+        sql(`UPDATE iam_user SET status='ACTIVE',role='OPS' WHERE id=11 AND account='LIVE011';
+             UPDATE iam_user SET status='ACTIVE',role='FRONTLINE' WHERE id=12 AND account='LIVE012';
+             UPDATE iam_user SET status='ACTIVE',role='ADMIN' WHERE id=13 AND account='LIVE013';
+             DELETE FROM iam_user WHERE id IN (14,15) OR (id BETWEEN 101 AND 125)`)
     }
     console.log('PASS', width, name)
   }
