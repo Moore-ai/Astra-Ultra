@@ -1,6 +1,8 @@
 # Astra-Ultra
 
-协作应用的公共工程基线。查看 [验收门禁](docs/acceptance-gates.md)、[G1 核验记录](docs/g1-review.md)、[并行开发指南](docs/parallel-development.md) 和 [GitHub 协作流程](docs/github-mcp-workflow.md)。当前 main 的页面和接口仍在分模块交付。
+事件协同办公应用。查看 [交接摘要与验收门禁](docs/acceptance-gates.md#9-基线核验记录)、[P0 归档](docs/archive/p0/README.md)、[并行开发指南](docs/parallel-development.md) 和 [GitHub 协作流程](docs/github-mcp-workflow.md)。
+
+界面改版：[双栏界面静态稿](prototype/双栏界面静态稿.html)（下载后用浏览器离线打开） · [8 张图的适用范围](docs/prototype-inventory.md)。
 
 ## 启动四服务
 

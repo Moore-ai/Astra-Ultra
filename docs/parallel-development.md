@@ -1,6 +1,6 @@
 # 四线并行开发指南
 
-适用于 M0 公共基线评审和后续迭代。进度与放行以 [验收门禁](acceptance-gates.md) 为准，分支与评审按 [协作流程](github-mcp-workflow.md)。本次基线交付接口、类型、数据库和检查工具。业务 Controller、JWT、审批执行、页面仍需各组实现。
+适用于 M0 公共基线评审和后续迭代。进度与放行以 [验收门禁](acceptance-gates.md) 为准，分支与评审按 [协作流程](github-mcp-workflow.md)。接续已有工作时先查 [交接摘要](acceptance-gates.md#9-基线核验记录)，下文的首次接入步骤仅适用于初始搭建。
 
 ## 开始顺序
 

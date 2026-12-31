@@ -266,7 +266,7 @@ audit_log.actor_id ──> iam_user.id（可空=系统/登录失败等）
 
 ### 7.1 来源与转换口径
 
-由 `prototype/chat-data.js`、`prototype/A/events.js` 与原型种子状态（`fusion-store.js` 的 `seedThreads/seedSkills/seedAudit`）用脚本转换生成；原型文件保持只读未改动。
+开发与测试直接使用 [02_seed_sample.sql](../database/02_seed_sample.sql)。下表记录当初转换样例数据时的字段来源，仅供核对数据沿革；导入不依赖已移除的脚本或双栏静态稿。
 
 | 来源 | 目标表 | 数量 | 转换说明 |
 |---|---|---|---|

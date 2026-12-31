@@ -16,7 +16,7 @@
 | 门禁 | 对应阶段 | 目的 | 状态 |
 |---|---|---|---|
 | **G0 文档与契约冻结** | 计划阶段（步骤 1～7） | 需求/领域/UI/DB/API/技术/约束/门禁全部完成并评审 | 团队评审项已勾选，签署记录链接待归档 |
-| **G1 工程基线（M0）** | 骨架可构建、迁移可跑、CI 骨架 | 工程、配置、迁移、测试与 CI 基础可复现 | 公共基线 CI 通过，待前端 M0 交付，未放行（§9） |
+| **G1 工程基线（M0）** | 骨架可构建、迁移可跑、CI 骨架 | 工程、配置、迁移、测试与 CI 基础可复现 | 前端已合入，放行记录待核（§9） |
 | **G2 核心能力（M1）** | 登录/账号/通讯录/会话消息/聊天 SSE/基础审计 | core 功能与权限/幂等/实时基础验收 | 待做 |
 | **G3 工作台（M2）** | 工作台列表/详情/答复/个人待办 | 协同领域规则与可见性验收 | 待做 |
 | **G4 Agent（M3）** | Agent 弹窗后端 Harness/SSE/5 Tool/审批 + 技能模型配置 | 单 Agent 流程、执行过程、写入审批验收 | 待做 |
@@ -34,7 +34,7 @@
 - [x] `docs/requirements.md`、`docs/domain-model.md`、`docs/ui-design.md` + `docs/design-tokens.json`、`docs/database-design.md`、`docs/technical-design.md`、`docs/openapi.yaml` + `docs/api-design.md`、`docs/development-constraints.md`、`docs/acceptance-gates.md` 存在且互相引用一致。
 - [x] `docs/openapi.yaml` YAML 解析通过、`$ref` 无失效（以 `npm run api:check` 输出为准）。
 - [x] `database/01_schema.sql` 表/列/FK 结构校验通过（24 表/47 外键），样例 seed SQL 生成并记录口径。
-- [x] `prototype/` 冻结规则写入 `AGENTS.md`；正式代码未依赖/复制原型。
+- [x] `prototype/` 只读与授权替换规则写入 `AGENTS.md`；正式代码未依赖/复制静态稿。
 - [x] `backend/` 五模块骨架 `mvn -B -DskipTests package` 通过；`frontend/` 骨架 `npm install && npm run build` 通过。
 - [x] 团队评审：各模块负责人对范围/契约/模块边界/约束签字确认（评审记录写入 PR/会议记录/文档评审表）。
 
@@ -221,7 +221,7 @@
 - 所有变更通过 PR 进入 `main`。普通、跨模块和公共 PR 均不要求人工评审或批准。验收负责人可合并本人提交的验收 PR。模块负责人不得自行合并。
 - 分支须包含最新 `main`。最新提交对应的 `backend`、`frontend`、`compose` 必须全部通过，所有讨论已解决且无 S0/S1 缺陷。前端改动附关键页面截图/录屏；接口/迁移改动附对应文档与测试结果。
 - 共享账号的验收结论和复验记录写在 PR 时间线，标明核对人或角色、所审提交 SHA、CI 证据和剩余阻断项。关联 Issue 跟踪修复与进度，具体见 [GitHub 协作流程](github-mcp-workflow.md)。
-- 阻断项：任何 S0/S1；密钥泄露；`prototype/` 被修改；跨模块 Mapper 违规；未更新 OpenAPI 的接口变更；未提供迁移脚本的表结构变更；跳过测试。
+- 阻断项：任何 S0/S1；密钥泄露；未经用户明确授权变更 `prototype/` 或将底稿替换混入业务开发；跨模块 Mapper 违规；未更新 OpenAPI 的接口变更；未提供迁移脚本的表结构变更；跳过测试。
 - 所有 PR 合入 `main` 使用 **Create a merge commit**（不使用 Squash and merge / Rebase and merge）。合并完成以 PR 的 `Merged` 状态、merge commit 进入 `main` 的历史且包含两个 parent 为准（历史 squash 提交不重写）。核验与模块分支同步见 [GitHub 协作流程 §6.1](github-mcp-workflow.md#61-分支与提交)。
 - 合并后 `main` 立即触发完整 CI；失败则回滚或负责人立即修复（S0/S1 需记录事故说明）。
 
@@ -259,7 +259,7 @@
 ```
 - [ ] 关联需求/规则：FR-___ / BR-___ / UC-___
 - [ ] 涉及模块与文档更新：docs/openapi.yaml / api-design.md / database-design.md / ui-design.md / design-tokens.json / technical-design.md（如涉及）
-- [ ] 未修改 prototype/；未复制原型代码/样式；未新增未审批依赖
+- [ ] 无未授权的 prototype/ 变更（单独替换须说明用户授权、来源与校验）；未复制静态稿代码/样式到正式工程；未新增未审批依赖
 - [ ] 后端按 §5 开启容器验证通过（单测/ArchUnit/集成）；新增迁移可在空库执行
 - [ ] 前端：npm run lint / typecheck / test:unit / build 通过；关键页面状态与文案符合 ui-design；附截图/录屏
 - [ ] 契约：接口与 docs/openapi.yaml 一致；SSE 事件类型/payload 符合 api-design.md
@@ -272,31 +272,9 @@
 
 ## 9. 基线核验记录
 
-### 2026-12-29 远端验证，G1 待前端 M0 交付
+### 2026-12-31 · P0 交接摘要
 
-[PR #11](https://github.com/zxyzsszws/Astra-Ultra/pull/11) 的 `1a0f3e7` 已通过 [PR 工作流](https://github.com/zxyzsszws/Astra-Ultra/actions/runs/52437757965)和[分支工作流](https://github.com/zxyzsszws/Astra-Ultra/actions/runs/52437631762)。后续提交须重新通过全部检查。
-
-- [后端](https://github.com/zxyzsszws/Astra-Ultra/actions/runs/52437757965/job/162212929974)在 Docker 最低 API 1.40 的环境中实际执行 Testcontainers，6 项测试全部通过，0 跳过。Flyway 应用 V1 和 V2，重复执行未新增迁移。
-- [前端](https://github.com/zxyzsszws/Astra-Ultra/actions/runs/52437757965/job/162212929948)契约、ESLint、Vitest、类型检查、构建通过。[Compose](https://github.com/zxyzsszws/Astra-Ultra/actions/runs/52437631762/job/162212506377) 四个服务全部 healthy，Nginx 配置有效，Playwright 部署冒烟 3 项通过。
-- 已读取并确认 `main` 保护。必须走 PR，批准数为 0，三项 CI 必需，分支须最新且讨论已解决。管理员受约束，禁止强推和删除。
-- 前端完整 token、布局及路由仍在 [PR #10](https://github.com/zxyzsszws/Astra-Ultra/pull/10)，交付后按本节和 §2 复验再放行。
-
-### 2026-12-29 本地历史记录（远端验证前）
-
-保留 G0 团队评审勾选，待归档签署记录。详见 [G1 报告与 PR #6 评审](g1-review.md) 和 [ITER 1 草稿](iter-1-drafts.md)。
-
-- 本地 MySQL 8 + Redis 7 下应用两次启动均返回 200 UP，Redis 离线返回 503。Nginx 与浏览器验证、独立 SSE 测试已执行。
-- Compose 配置校验与 Dockerfile 已就绪。保留部署项未勾选，等待真实容器栈四服务健康和 CI 证据。启用 Testcontainers 后因无 Docker 失败，未获豁免。
-- main 尚未包含前端完整 token 与路由外壳。保护规则、最新提交上的三项 CI 及部署复核待办。
-
-### 2026-12-28 历史记录
-
-当日 G0 待团队签署，G1 尚未放行。见 [并行开发指南](parallel-development.md)。本次证据只覆盖公共工程基线，不代表业务用例通过。
-
-| 核验 | 结果 | 剩余工作 |
-|---|---|---|
-| 契约及前端 | `npm run verify` 通过，41 操作、107 schemas、374 引用，ESLint、2 项 Vitest、vue-tsc、Vite 通过 | 路由/外壳/登录占位、完整 token、Playwright、后续业务响应契约测试 |
-| 后端 | 本地 JDK 21 按 Java 17 目标编译，Maven verify 通过 5 项测试，含 ArchUnit、MockMvc | Docker 不可用，容器测试仅编译，待 CI 在 JDK 17 上执行 |
-| MySQL | 独立 MySQL 8.0.43 空库启动，Flyway V1、V2 成功。seed 导入 21 账号、10000 消息、43 事件、33 问题、27 任务，检查 47 个外键无悬空。重复导入因主键冲突报 1062 | 不可对现有运行库执行重建脚本 |
-| 启动 | 真实数据库连接下 GET /actuator/health 返回 200 UP，测试临时设置 ASTRA_REDIS_HEALTH_ENABLED=false | 默认 Redis 健康检查、Compose、Dockerfile 和 Nginx SSE 待集成验证 |
-| 流程 | 新增 .github/workflows/verify.yml，已有 PR 模板 | 待远端 CI、分支保护和评审证据 |
+- **已合入**：`main` 的 `9434bb3` 覆盖 UC-01～08 的登录、消息、通讯录、工作台、Agent 与系统管理，以及 ITER 2 修复。业务首页为工作台，Agent 使用统一弹窗。
+- **仍开放**：[缺陷 #32](https://github.com/zxyzsszws/Astra-Ultra/issues/32) 长会话摘要跨页覆盖；[变更请求 #38](https://github.com/zxyzsszws/Astra-Ultra/issues/38) 在 Agent 中选择事件和消息。均未计入已完成范围。
+- **验收**：本次仅归档已合入成果，保留原验收勾选。G0 签署链接待补，G1～G4 按 §2 核对放行证据，G5 整体验收待完成。发布前仍须核验默认 Skill 和浏览器创建问题单流程。
+- **按需追溯**：[P0 交付与验证索引](archive/p0/README.md) · [早期工程及样例库核验](archive/p0/baseline.md)。日常任务按现行需求、契约和门禁执行。
