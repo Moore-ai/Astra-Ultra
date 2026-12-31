@@ -6,6 +6,8 @@
 
 analyze_event 接收正整数 eventId、questionId，至少提供一个。模型端保留简单 object schema，参数说明标注二选一或同时提供，服务端继续执行校验和权限检查。结果中的 evidenceMessageIds 是可见证据消息的内部 ID。EventContextTest 用 Stub 从实际请求读取主键，运行真实工具并核对第二轮模型输入。
 
+analyze_event 和 draft_reply 的模型转录各限 4000 个 UTF-16 单元。长事件标记 PARTIAL，优先保留内部 ID、进展和下一步，再补放得下的完整问题、任务及引用和证据消息 ID。草稿优先保留正文。正文过长时传实际前缀并标记 draftTruncated，保留未发送状态，能容纳的证据条目与其引用一同传入。裁剪仅作用于模型转录。
+
 在 backend 目录执行容器门禁。
 
 ```powershell
