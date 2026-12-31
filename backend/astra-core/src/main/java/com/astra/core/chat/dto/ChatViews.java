@@ -15,6 +15,7 @@ public final class ChatViews {
   public record MessageBrief(long id, String code, long senderId, String senderName,
                              String contentPreview, OffsetDateTime sentAt) {}
 
+  /** name 为群名或当前用户可见的单聊对方姓名，无法确定时为空字符串。 */
   public record ConversationSummary(long id, String code, String type, String name, int memberCount,
                                     MessageBrief lastMessage, boolean hasMention) {}
 
