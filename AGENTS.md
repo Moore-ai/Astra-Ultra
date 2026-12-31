@@ -2,7 +2,7 @@
 
 > 给接手的 agent：**先读本文件**，再按任务查阅 `docs/`；本文件只保留长期有效的入口、角色边界、规则与红线。
 > 项目进度、门禁状态、验收记录**不放在本文件**，统一见 `docs/acceptance-gates.md`（及 PR/验收记录）。
-> 当前阶段：规划与设计（步骤 1～7）已完成；实现从 **M0 / 门禁 G1** 开始。
+> 接续任务时，先看 [验收门禁 §9](docs/acceptance-gates.md#9-基线核验记录) 的简要交接，再按任务查现行文档。`docs/archive/` 仅在追溯历史、复核证据或排查回归时读取，不默认加载旧评审、任务草稿和测试记录。
 
 ## 0. 开工前必须确认（硬性）
 
@@ -28,9 +28,8 @@
 
 Astra 是一个「事件协同办公」全栈基础版项目：自建聊天 + 工作台事件协作 + 单一通用 Agent 助手 + 系统管理。
 
-- 规划与设计文档在 `docs/`；后端在 `backend/`（Maven 多模块骨架已建）；前端在 `frontend/`（Vue 3 + TS + Vite 骨架已建）；数据库脚本在 `database/`。
+- 现行文档在 `docs/`；后端在 `backend/`（Maven 多模块）；前端在 `frontend/`（Vue 3 + TS + Vite）；数据库脚本在 `database/`。
 - `prototype/` 是**已冻结的旧原型**（vanilla JS，可 `file://` 离线打开），只作视觉/文案/交互参考，**不参与构建、不再迭代**。
-- 正式工程代码尚未实现业务功能；开工按 `docs/acceptance-gates.md` 的 M0 → M1 → M2 → M3 → M4 推进。
 
 ## 2. 仓库结构
 
@@ -51,6 +50,7 @@ D:\edge\design\
 │  ├─ technical-design.md          # 技术方案（架构/安全/SSE/部署/测试）
 │  ├─ development-constraints.md   # 开发约束（模块/编码/Git/安全/测试/文档）
 │  ├─ acceptance-gates.md          # 验收门禁 G0～G5、UC 验收、PR 自检、发布检查
+│  ├─ archive/p0/README.md         # P0 已合入工作与历史证据索引（按需查阅）
 │  ├─ parallel-development.md      # 四线并行接入、公共文件归属、Java 接口与联调顺序
 │  ├─ github-mcp-workflow.md       # GitHub MCP 配置、PR/Issue、变更请求与验收合并流程
 │  └─ prototype-inventory.md       # 原型功能分类清单（需求/设计/剔除/不纳入/P1）

@@ -1,12 +1,12 @@
 # ITER 1 任务草稿
 
-以下四份按 [迭代模板](../.github/ISSUE_TEMPLATE/iteration_task.md) 拆分，尚未发布。发布时为每份任务保留共同交付要求。优先级 P0，截止节点为 G1 复验前，具体日期待排期。G1 只验工程与接线准备，UC 编号用于追踪后续联调。当前业务成果留在各自分支。
+以下四份按 [迭代模板](../../../.github/ISSUE_TEMPLATE/iteration_task.md) 拆分，尚未发布。发布时为每份任务保留共同交付要求。优先级 P0，截止节点为 G1 复验前，具体日期待排期。G1 只验工程与接线准备，UC 编号用于追踪后续联调。当前业务成果留在各自分支。
 
 ## 共同交付要求
 
 - 工作区有改动先由成员保存。公共 PR 合入后，在自己的固定分支合并 `origin/main`，记录基线 SHA、模块 SHA 与 `git rev-list --left-right --count origin/main...HEAD` 结果，左边须为 0。
 - 仅改所属模块。禁止改 prototype、历史迁移、其他组实现或生产环境假服务。依赖和公共接口变动先提 CR，获批后更新相应契约、类型与说明。本轮四项本身均无需新增迁移。
-- 在模块 README 或 PR 列出运行步骤、实际结果、未执行项、失败原因和阻塞人。执行[门禁 §5](acceptance-gates.md)对应命令。PR 的 backend、frontend、compose 均须通过。容器测试必须实际执行。
+- 在模块 README 或 PR 列出运行步骤、实际结果、未执行项、失败原因和阻塞人。执行[门禁 §5](../../acceptance-gates.md)对应命令。PR 的 backend、frontend、compose 均须通过。容器测试必须实际执行。
 - 从固定分支向 main 发 PR，正文引用 `Refs #<本任务号>`，证据按模板填写。模块不自行合并。验收负责人核验 CI 与阻断项，合并后复验并关闭任务。
 
 ## [ITER 1][frontend] 分离 M0 验收证据并接入公共浏览器检查
