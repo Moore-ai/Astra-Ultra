@@ -20,6 +20,7 @@ import com.astra.core.chat.entity.ChatMessage;
 import com.astra.core.chat.entity.ChatMessageMention;
 import com.astra.core.chat.mapper.ChatConversationMapper;
 import com.astra.core.chat.mapper.ChatConversationMemberMapper;
+import com.astra.core.chat.mapper.ChatConversationMemberMapper.DirectPeer;
 import com.astra.core.chat.mapper.ChatMessageMapper;
 import com.astra.core.chat.mapper.ChatMessageMentionMapper;
 import com.astra.core.identity.entity.IamUser;
@@ -30,9 +31,10 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -95,14 +97,14 @@ public class ChatQueryService {
         rows.add(row);
       }
     }
+    Map<Long, String> peerNames = directPeerNames(rows, active.userId());
     String keyword = q == null ? "" : q.trim();
     List<SummaryEntry> entries = new ArrayList<>();
     for (ChatConversation row : rows) {
-      ChatMessage last = lastMessage(row.getId());
-      if (!keyword.isEmpty() && !matches(row, last, keyword)) {
-        continue;
+      SummaryEntry entry = summaryEntry(row, peerNames);
+      if (keyword.isEmpty() || matches(entry, keyword)) {
+        entries.add(entry);
       }
-      entries.add(new SummaryEntry(row, last));
     }
     if ("at".equals(filter)) {
       entries = entries.stream().filter(entry -> hasRecentMention(entry.row.getId(), active.userId()))
@@ -115,7 +117,8 @@ public class ChatQueryService {
     int toIndex = Math.min(entries.size(), fromIndex + pageSize);
     List<ConversationSummary> items = fromIndex >= toIndex ? List.of()
         : entries.subList(fromIndex, toIndex).stream()
-            .map(entry -> toSummary(entry, hasRecentMention(entry.row.getId(), active.userId())))
+            .map(entry -> toSummary(entry, "at".equals(filter)
+                || hasRecentMention(entry.row.getId(), active.userId())))
             .toList();
     return new ConversationPage(items, page, pageSize, total);
   }
@@ -197,7 +200,7 @@ public class ChatQueryService {
     }
     ChatConversation conversation = conversations.selectById(anchor.getConversationId());
     ConversationSummary summary = toSummary(
-        new SummaryEntry(conversation, lastMessage(conversation.getId())),
+        summaryEntry(conversation, directPeerNames(List.of(conversation), active.userId())),
         hasRecentMention(conversation.getId(), active.userId()));
 
     List<ChatMessage> beforeRows = new ArrayList<>(messages.selectList(
@@ -291,11 +294,30 @@ public class ChatQueryService {
         .eq(ChatMessageMention::getMentionedUserId, userId)) > 0;
   }
 
-  private boolean matches(ChatConversation row, ChatMessage last, String keyword) {
+  private Map<Long, String> directPeerNames(List<ChatConversation> rows, long viewerId) {
+    List<Long> directIds = rows.stream().filter(row -> "DIRECT".equals(row.getConversationType()))
+        .map(ChatConversation::getId).toList();
+    if (directIds.isEmpty()) {
+      return Map.of();
+    }
+    return members.findDirectPeers(viewerId, directIds).stream()
+        .filter(peer -> peer.name() != null && !peer.name().isBlank())
+        .collect(Collectors.toMap(DirectPeer::conversationId, DirectPeer::name));
+  }
+
+  private SummaryEntry summaryEntry(ChatConversation row, Map<Long, String> peerNames) {
+    String name = "DIRECT".equals(row.getConversationType())
+        ? peerNames.getOrDefault(row.getId(), "") : row.getName();
+    return new SummaryEntry(row, name == null ? "" : name, lastMessage(row.getId()));
+  }
+
+  private boolean matches(SummaryEntry entry, String keyword) {
     String normalized = keyword.toLowerCase();
-    if (row.getName() != null && row.getName().toLowerCase().contains(normalized)) {
+    if (entry.name.toLowerCase().contains(normalized)) {
       return true;
     }
+    ChatConversation row = entry.row;
+    ChatMessage last = entry.last;
     if (row.getCode() != null && row.getCode().toLowerCase().contains(normalized)) {
       return true;
     }
@@ -315,9 +337,9 @@ public class ChatQueryService {
     ChatConversation row = entry.row;
     MessageBrief last = entry.last == null ? null : messageAssembler.toBrief(entry.last);
     return new ConversationSummary(row.getId(), row.getCode(), row.getConversationType(),
-        row.getName() == null ? "" : row.getName(), (int) membership.memberCount(row.getId()),
+        entry.name, (int) membership.memberCount(row.getId()),
         last, mention);
   }
 
-  private record SummaryEntry(ChatConversation row, ChatMessage last) {}
+  private record SummaryEntry(ChatConversation row, String name, ChatMessage last) {}
 }
