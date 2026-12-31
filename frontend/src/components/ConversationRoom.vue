@@ -16,6 +16,7 @@ import { useAgentEntry } from '../composables/agentEntry'
 type S = components['schemas']
 const props = defineProps<{
   id: number
+  summary?: S['ConversationSummary']
   backQuery: Record<string, string | number>
   anchorId?: number
   embedded?: boolean
@@ -26,14 +27,15 @@ const emit = defineEmits<{
   updated: []
   sent: [message: S['Message']]
   forbidden: []
-  name: [id: number, name: string]
   answered: []
 }>()
 const auth = useAuth()
 const router = useRouter()
 const conversation = shallowRef<S['ConversationDetail']>()
-const title = computed(() => (conversation.value ? conversationName(conversation.value, auth.user?.id) : ''))
-watch(title, (name) => emit('name', props.id, name))
+const title = computed(() => {
+  const room = props.summary ?? conversation.value
+  return room ? conversationName(room) : ''
+})
 const failure = ref('')
 const info = ref(false)
 const infoButton = ref<HTMLButtonElement>()
@@ -175,24 +177,33 @@ onBeforeUnmount(() => {
           title.slice(0, 1)
         }}</span>
         <h2 :title="title">{{ title }}</h2>
-        <small>{{
-          conversation.type === 'GROUP' ? '群聊 · ' + conversation.members.length + ' 人' : '单聊'
-        }}</small>
+        <small v-if="conversation.type === 'GROUP'">群聊 · {{ conversation.members.length }} 人</small>
+        <small v-else-if="title !== '单聊'">单聊</small>
         <small v-if="embedded && auth.user" class="viewer">
           {{ auth.user.name }} · {{ roleNames[auth.user.role] }}
         </small>
-        <button v-if="!embedded" class="agent-entry" @click="summarize({ ...conversation, name: title })">
-          <AppIcon name="spark" />AI 总结
-        </button>
-        <button
-          ref="infoButton"
-          class="secondary"
-          aria-label="会话信息"
-          :aria-expanded="info"
-          @click="toggle"
-        >
-          会话信息
-        </button>
+        <div class="room-actions">
+          <button
+            v-if="!embedded"
+            type="button"
+            aria-label="AI 总结"
+            title="AI 总结"
+            @click="summarize({ ...conversation, name: title })"
+          >
+            <AppIcon name="spark" />
+          </button>
+          <button
+            ref="infoButton"
+            type="button"
+            aria-label="会话信息"
+            title="会话信息"
+            aria-haspopup="dialog"
+            :aria-expanded="info"
+            @click="toggle"
+          >
+            <AppIcon name="alert" class="info-icon" />
+          </button>
+        </div>
       </template>
       <h2 v-else>会话</h2>
     </header>
@@ -373,14 +384,46 @@ h2 {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-header button,
+.room-actions,
 .title button,
 li small {
   margin-left: auto;
   flex: none;
 }
-header .agent-entry + button {
-  margin-left: 0;
+.room-actions {
+  display: flex;
+  gap: var(--space-4);
+}
+.room-actions button {
+  position: relative;
+  width: var(--size-icon-button-modal-min);
+  height: var(--size-icon-button-modal-min);
+  color: var(--color-text-secondary);
+}
+.room-actions button:not([aria-expanded]) {
+  color: var(--color-ai-hover);
+}
+.room-actions button:hover,
+.room-actions button:focus-visible,
+.room-actions button[aria-expanded='true'] {
+  background: var(--color-bg-selected-soft);
+}
+.room-actions button:focus-visible::after {
+  content: attr(title);
+  position: absolute;
+  z-index: var(--z-index-dropdown);
+  top: calc(100% + var(--space-6));
+  right: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  font-size: var(--font-size-12);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-xs);
+  color: var(--color-text-inverse);
+  background: var(--color-text-primary);
+}
+.info-icon {
+  transform: rotate(180deg);
 }
 .back {
   display: none;

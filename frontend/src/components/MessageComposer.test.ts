@@ -107,6 +107,40 @@ afterEach(() => {
 })
 
 describe('MessageComposer', () => {
+  it('opens aligned member columns only by typing and supports keyboard filtering', async () => {
+    const bob = { ...alice, id: 11, name: '张伟平', position: '运营分析师' }
+    const wrapper = mountComposer({ conversation: { ...conversation, members: [...conversation.members, bob] } })
+    const textarea = wrapper.get('textarea')
+    expect(wrapper.findAll('.composer-row button').map(button => button.text())).toEqual(['发送'])
+    await textarea.setValue('@')
+    const menu = wrapper.get('.textarea-wrap > .mention-menu')
+    expect(menu.findAll('.member-name').map(node => node.text())).toEqual(['李敏', '张伟平'])
+    expect(menu.findAll('.member-avatar')).toHaveLength(2)
+    expect(menu.findAll('small')).toHaveLength(2)
+    await textarea.trigger('keydown', { key: 'ArrowUp' })
+    expect(menu.get('[aria-selected=true]').text()).toContain('张伟平')
+    await textarea.trigger('keydown', { key: 'ArrowDown' })
+    await textarea.trigger('keydown', { key: 'Tab' })
+    expect(textarea.element.value).toBe('@李敏 ')
+    await textarea.setValue('@不存在')
+    expect(wrapper.get('[role=listbox]').text()).toBe('没有匹配的成员')
+    await textarea.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[role=listbox]').exists()).toBe(false)
+    await textarea.setValue('@张')
+    expect(wrapper.findAll('[role=option]')).toHaveLength(1)
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(textarea.element.value).toBe('@张伟平 ')
+    await wrapper.get('.send-button').trigger('click')
+    expect(sendMessage.mock.calls[0][2]).toEqual({ content: '@张伟平', mentionedUserIds: [11] })
+  })
+
+  it('shows the read-only notice without an editable field or send action', async () => {
+    const wrapper = mountComposer()
+    await wrapper.setProps({ readonly: true })
+    expect(wrapper.get('.readonly-bar').text()).toContain('当前为只读状态')
+    expect(wrapper.find('textarea, .send-button, .mention-menu').exists()).toBe(false)
+  })
+
   it('isolates question replies from regular chats and restores failed replies across mode changes', async () => {
     const drafts = new Map()
     const question = { id: 7, code: 'Q-007', title: '确认窗口', status: 'REPLIED', eventId: 11 }
@@ -243,7 +277,8 @@ describe('MessageComposer', () => {
     await textarea.trigger('input')
     expect(wrapper.find('[role=listbox]').exists()).toBe(true)
     expect(wrapper.findAll('[role=option]')).toHaveLength(1)
-    expect(wrapper.get('[role=option]').text()).toContain('李敏 · 工程师')
+    expect(wrapper.get('.member-name').text()).toBe('李敏')
+    expect(wrapper.get('[role=option] small').text()).toBe('工程师')
     await wrapper.get('[role=option]').trigger('click')
     expect((textarea.element as HTMLTextAreaElement).value).toBe('@李敏 ')
 

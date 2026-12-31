@@ -33,7 +33,7 @@ const disabled = {
 const summary = {
   id: 61,
   code: 'C061',
-  name: '',
+  name: colleague.name,
   type: 'DIRECT',
   memberCount: 2,
   lastMessage: null,
@@ -50,7 +50,7 @@ const direct = {
 
 for (const width of [1440, 1024]) {
   test(
-    'directory search, profile focus and unnamed direct conversation at ' + width + 'px',
+    'directory search, profile focus and named summary with empty detail name at ' + width + 'px',
     async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.addInitScript(() => sessionStorage.setItem('astra.session.token', 'synthetic'))
