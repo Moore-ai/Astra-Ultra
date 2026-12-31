@@ -171,6 +171,30 @@ class ProductionApprovalMysqlTest {
   }
 
   @Test
+  void repeatedFailurePersistsOneTerminalPairAndHistoryReason() {
+    runner().run(context -> {
+      Fixture f = new Fixture(context);
+      f.llm.enqueueToolCall("guess1", "summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[900]}");
+      f.llm.enqueueToolCall("guess2", "summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[9202,9203]}");
+      long id = f.startRun("summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[9204]}");
+      assertThat(f.llm.requestCount()).isEqualTo(3);
+      assertThat(f.runStatus(id)).isEqualTo("FAILED");
+      assertThat(f.traceCount(id, "tool_result")).isEqualTo(3);
+      assertThat(f.traceCount(id, "error")).isEqualTo(1);
+      assertThat(f.traceCount(id, "run_finished")).isEqualTo(1);
+      var run = f.chatService.getRunDetail(f.actor(USER_MAIN), id).run();
+      assertThat(run.errorMessage()).isEqualTo("工具重复失败，已停止执行");
+      assertThat(f.tracePayload(id, "error", "message")).isEqualTo(run.errorMessage());
+      assertThat(f.tracePayload(id, "run_finished", "errorCode")).isEqualTo(run.errorCode());
+      assertThat(f.tracePayload(id, "run_finished", "status")).isEqualTo("FAILED");
+      assertThat(f.auditCount(AuditAction.AGENT_RUN_FINISHED, "FAILED")).isEqualTo(1);
+    });
+  }
+
+  @Test
   void summaryRoundTripsThroughMysqlAndCoreChecksVisibility() {
     runner().run(context -> {
       Fixture f = new Fixture(context);

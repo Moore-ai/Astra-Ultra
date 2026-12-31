@@ -243,4 +243,28 @@ class AgentSseTest {
 
     record RunHandle(long runId) {}
   }
+
+  @Test
+  void guessedMessageIdsStopAtThreeAndReplayTheExactErrorAndFinishFrames() throws Exception {
+    AgentTestHarness h = new AgentTestHarness();
+    for (String ids : List.of("9202,9203,9204", "900,9203", "9204")) {
+      h.llm.enqueueToolCall("guess", "summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[" + ids + "]}");
+    }
+    h.llm.enqueueText("不应调用");
+    long id = h.startRun(h.newSession().id(), "摘取进展").runId();
+    assertThat(h.llm.callCount()).isEqualTo(3);
+    assertThat(h.run(id).status()).isEqualTo(AgentRunStatus.FAILED);
+    var frames = parseFrames(text(stream(h, id, 0)), h);
+    assertThat(frames).extracting(Frame::event).containsExactly("run_started", "status",
+        "tool_call", "tool_result", "tool_call", "tool_result", "tool_call", "tool_result",
+        "error", "run_finished");
+    assertThat(frames.get(7).data().at("/payload/resultSummary").asText())
+        .isEqualTo("部分消息不存在或不可访问");
+    assertThat(frames.get(8).data().at("/payload/message").asText())
+        .isEqualTo("工具重复失败，已停止执行");
+    assertThat(frames.get(9).data().at("/payload/status").asText()).isEqualTo("FAILED");
+    assertThat(parseFrames(text(stream(h, id, 8)), h)).isEqualTo(frames.subList(8, 10));
+    assertThat(text(stream(h, id, 10))).isEmpty();
+  }
 }
