@@ -111,6 +111,24 @@ function toolLabel(name: Schemas['ToolName']): string {
   return toolLabels[name] ?? name
 }
 
+// Match complete, fixed public messages before formatting. A known prefix
+// or error code alone does not make an exception safe to display.
+const toolFailures = new Set([
+  '事件不存在或不可见', '部分消息不存在或不可访问', '来源消息不存在或不可访问',
+  '必须提供 eventId 或 questionId', '必须提供 eventId、conversationId 或 context',
+  '缺少 conversationId', '缺少必填参数 eventId', '创建问题单失败', '创建任务失败',
+])
+const runFailures = new Set([
+  '超过最大执行步数', '运行超时', '模型服务响应超时', '模型调用被中断',
+  'Agent 繁忙，请稍后重试', 'Skill 不存在或已停用',
+])
+
+function publicFailure(value: string | null | undefined, allowed: ReadonlySet<string>) {
+  if (typeof value !== 'string' || value.length > 240) return
+  const message = value.trim()
+  return allowed.has(message) ? truncate(message, 120) : undefined
+}
+
 function readableError(code: string | null | undefined): string {
   switch (code) {
     case 'UNAUTHORIZED':
@@ -151,13 +169,20 @@ const statusForDisplay = computed<RunStatus>(() => {
 const statusLabel = computed(() => runStatusLabels[statusForDisplay.value])
 const latestError = computed(() => {
   const event = [...events.value].reverse().find((item) => item.type === 'error')
-  return event?.type === 'error' ? readableError(event.payload.code) : undefined
+  return event?.type === 'error' ? event : undefined
 })
+
+const runFailure = computed(() =>
+  publicFailure(props.detail.run.errorMessage, runFailures) ??
+  publicFailure(latestError.value?.payload.message, runFailures) ??
+  (statusForDisplay.value === 'TIMEOUT'
+    ? '本次回答超时，未完成全部步骤。'
+    : readableError(latestError.value?.payload.code ?? props.detail.run.errorCode)),
+)
 
 const failureMessage = computed(() => {
   if (props.disconnected) return '连接已中断，回答可能不完整。'
-  if (statusForDisplay.value === 'TIMEOUT') return '本次回答超时，未完成全部步骤。'
-  if (statusForDisplay.value === 'FAILED') return latestError.value ?? readableError(props.detail.run.errorCode)
+  if (statusForDisplay.value === 'TIMEOUT' || statusForDisplay.value === 'FAILED') return runFailure.value
   return ''
 })
 
@@ -488,7 +513,7 @@ const timelineEntries = computed<TimelineEntry[]>(() => {
           title: `工具返回 · ${toolLabel(event.payload.toolName)}`,
           detail:
             event.payload.status === 'FAILED'
-              ? '工具执行失败，请稍后重试。'
+              ? publicFailure(event.payload.resultSummary, toolFailures) ?? '工具执行失败，请稍后重试。'
               : truncate(event.payload.resultSummary) || toolStatusLabels[event.payload.status],
           state: stateForTool(event.payload.status),
         })
@@ -520,7 +545,9 @@ const timelineEntries = computed<TimelineEntry[]>(() => {
           key: `${event.seq}-error`,
           seq: event.seq,
           title: '步骤失败',
-          detail: readableError(event.payload.code),
+          detail: event === latestError.value
+            ? runFailure.value
+            : publicFailure(event.payload.message, runFailures) ?? readableError(event.payload.code),
           state: 'error',
         })
         break
