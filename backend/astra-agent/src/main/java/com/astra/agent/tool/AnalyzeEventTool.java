@@ -23,14 +23,19 @@ public class AnalyzeEventTool implements ToolHandler {
 
   @Override
   public String description() {
-    return "读取当前用户可见的事件详情、进展、问题、任务与证据消息编号，用于事件分析。";
+    return "读取当前用户可见的事件详情、进展、问题、任务与证据消息内部 ID。"
+        + "至少提供 eventId 或 questionId 一项，使用可见上下文中的内部数字 ID，禁止从业务编号推算。";
   }
 
   @Override
   public Map<String, Object> inputSchema() {
     Map<String, Object> properties = new LinkedHashMap<>();
-    properties.put("eventId", ToolSchemas.integer(1, null, true));
-    properties.put("questionId", ToolSchemas.integer(1, null, true));
+    var eventId = ToolSchemas.integer(1, null, true);
+    eventId.put("description", "事件内部数字 ID，与 questionId 至少填一项");
+    var questionId = ToolSchemas.integer(1, null, true);
+    questionId.put("description", "问题内部数字 ID，与 eventId 至少填一项");
+    properties.put("eventId", eventId);
+    properties.put("questionId", questionId);
     properties.put("focus", ToolSchemas.string(null, 200, true));
     return ToolSchemas.object(properties, List.of());
   }
