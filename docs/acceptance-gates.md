@@ -34,7 +34,7 @@
 - [x] `docs/requirements.md`、`docs/domain-model.md`、`docs/ui-design.md` + `docs/design-tokens.json`、`docs/database-design.md`、`docs/technical-design.md`、`docs/openapi.yaml` + `docs/api-design.md`、`docs/development-constraints.md`、`docs/acceptance-gates.md` 存在且互相引用一致。
 - [x] `docs/openapi.yaml` YAML 解析通过、`$ref` 无失效（以 `npm run api:check` 输出为准）。
 - [x] `database/01_schema.sql` 表/列/FK 结构校验通过（24 表/47 外键），样例 seed SQL 生成并记录口径。
-- [x] `prototype/` 冻结规则写入 `AGENTS.md`；正式代码未依赖/复制原型。
+- [x] `prototype/` 只读与授权替换规则写入 `AGENTS.md`；正式代码未依赖/复制静态稿。
 - [x] `backend/` 五模块骨架 `mvn -B -DskipTests package` 通过；`frontend/` 骨架 `npm install && npm run build` 通过。
 - [x] 团队评审：各模块负责人对范围/契约/模块边界/约束签字确认（评审记录写入 PR/会议记录/文档评审表）。
 
@@ -221,7 +221,7 @@
 - 所有变更通过 PR 进入 `main`。普通、跨模块和公共 PR 均不要求人工评审或批准。验收负责人可合并本人提交的验收 PR。模块负责人不得自行合并。
 - 分支须包含最新 `main`。最新提交对应的 `backend`、`frontend`、`compose` 必须全部通过，所有讨论已解决且无 S0/S1 缺陷。前端改动附关键页面截图/录屏；接口/迁移改动附对应文档与测试结果。
 - 共享账号的验收结论和复验记录写在 PR 时间线，标明核对人或角色、所审提交 SHA、CI 证据和剩余阻断项。关联 Issue 跟踪修复与进度，具体见 [GitHub 协作流程](github-mcp-workflow.md)。
-- 阻断项：任何 S0/S1；密钥泄露；`prototype/` 被修改；跨模块 Mapper 违规；未更新 OpenAPI 的接口变更；未提供迁移脚本的表结构变更；跳过测试。
+- 阻断项：任何 S0/S1；密钥泄露；未经用户明确授权变更 `prototype/` 或将底稿替换混入业务开发；跨模块 Mapper 违规；未更新 OpenAPI 的接口变更；未提供迁移脚本的表结构变更；跳过测试。
 - 所有 PR 合入 `main` 使用 **Create a merge commit**（不使用 Squash and merge / Rebase and merge）。合并完成以 PR 的 `Merged` 状态、merge commit 进入 `main` 的历史且包含两个 parent 为准（历史 squash 提交不重写）。核验与模块分支同步见 [GitHub 协作流程 §6.1](github-mcp-workflow.md#61-分支与提交)。
 - 合并后 `main` 立即触发完整 CI；失败则回滚或负责人立即修复（S0/S1 需记录事故说明）。
 
@@ -259,7 +259,7 @@
 ```
 - [ ] 关联需求/规则：FR-___ / BR-___ / UC-___
 - [ ] 涉及模块与文档更新：docs/openapi.yaml / api-design.md / database-design.md / ui-design.md / design-tokens.json / technical-design.md（如涉及）
-- [ ] 未修改 prototype/；未复制原型代码/样式；未新增未审批依赖
+- [ ] 无未授权的 prototype/ 变更（单独替换须说明用户授权、来源与校验）；未复制静态稿代码/样式到正式工程；未新增未审批依赖
 - [ ] 后端按 §5 开启容器验证通过（单测/ArchUnit/集成）；新增迁移可在空库执行
 - [ ] 前端：npm run lint / typecheck / test:unit / build 通过；关键页面状态与文案符合 ui-design；附截图/录屏
 - [ ] 契约：接口与 docs/openapi.yaml 一致；SSE 事件类型/payload 符合 api-design.md

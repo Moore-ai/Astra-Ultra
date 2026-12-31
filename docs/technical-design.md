@@ -82,7 +82,7 @@ D:\edge\design\
 ├─ AGENTS.md
 ├─ docs\ ...
 ├─ database\ ...                    # 步骤4 DDL/样例（Flyway 基线来源）
-├─ prototype\                       # 冻结只读，不参与构建
+├─ prototype\                       # 双栏界面静态稿.html，离线查看，不参与构建
 ├─ backend\                         # 后端 Maven 多模块（已创建）
 │  ├─ pom.xml
 │  ├─ astra-common\
@@ -367,7 +367,7 @@ P0 统一采用 **REST 写入 + SSE 服务端推送**；不引入 WebSocket。
 - 集成/E2E 使用 `database/02_seed_sample.sql` 导入演示数据；账号：`U011`（一线）、`U008`（运维）、`U005`（经理）、`SA01`（管理员），默认密码 `Astra@2026`（测试环境专用）。
 - 测试隔离：每个 E2E 用例使用独立数据/或在导入后按需重置库；不要依赖共享本地状态。
 - UI 视觉基线：Figma 画板（`docs/ui-design.md` §7）+ 设计 token `docs/design-tokens.json`；关键页截图基线随实现建立。
-- 原型 `prototype/` 不参与任何自动测试；仅作对照参考。
+- [双栏静态稿](../prototype/双栏界面静态稿.html) 仅作视觉对照，不作为自动化业务测试、构建或部署的输入。
 
 ### 8.4 CI/质量门禁（建议流水线）
 

@@ -4,7 +4,7 @@
 |---|---|
 | 版本 | v0.1（步骤 2 初稿，待团队评审） |
 | 日期 | 2026-12-27 |
-| 输入 | `docs/requirements.md`、`docs/prototype-inventory.md` |
+| 输入 | [需求规格](requirements.md)；静态稿不定义业务规则 |
 | 目标 | 明确业务概念、聚合与规则、模块边界与依赖方向，作为数据库设计、API 设计、技术方案与并行分工的直接输入 |
 
 > 约定：本文只描述领域与模块边界，不写表结构 DDL、接口路径/字段、Java 类名细节。具体表结构在步骤 4 设计，接口在步骤 5 设计。
@@ -169,7 +169,7 @@
   - `EventEvidence`、`QuestionThread`、`Task` 至少关联一条当前用户可读消息（或由可读消息派生）才返回；
   - 没有关联消息的独立问题仅创建者/被指派者可视为可见（P0 样例均有 anchor 消息）。
 - **Event 可见**：该事件至少有一条可见的 `EventEvidence`（或可见的问题/任务来源）；详情中只返回可见的部分。
-- **“与我相关”**：`QuestionThread.askedBy = 当前用户` 或 `assigneeId = 当前用户`，或 `Task.ownerId = 当前用户`（与原型 `A/events.js` 的 related 口径一致）。
+- **“与我相关”**：`QuestionThread.askedBy = 当前用户` 或 `assigneeId = 当前用户`，或 `Task.ownerId = 当前用户`。
 - **工作台读模型计算（BFF）**：不落库（或仅缓存），由 `WorkbenchQueryService` 实时组合：
   - 列表行：事件 id/编号/标题、待处理标签（等我答/等对方答/我要做）、进展摘要/问题摘要、下一步、责任人、证据时间、相关标记；
   - 详情：事件当前进展（取可见证据按规则汇总）、下一步、责任人、事件进展列表、问题与协作、任务与待办（含个人待办）、消息证据（可按会话/类型/时间展示）；
@@ -446,7 +446,7 @@
 | agent | `agent_skill`、`agent_model_config`、`agent_session`、`agent_message`、`agent_run`、`agent_trace_event`、`agent_tool_call`、`agent_tool_approval` | 运行/审批/轨迹查询索引；P1 个人记忆/个人 Skill 字段待后续 |
 | P1（预留，不建表） | `wb_review_*`（报告快照/补充）、`dash_*`（如需物化）、`user_preference`、`user_memory` | 后续迭代 |
 
-**样例数据导入**：`chat-data.js`（用户/会话/成员/消息）与 `A/events.js`（事件/问题/任务/证据关系/样例问题单）在 DB 设计后转为 `tools/sql/seed-*.sql` 作为测试样例；不把原型 localStorage/模拟字段带入表结构。
+**样例数据导入**：开发与测试使用 [SQL 样例](../database/02_seed_sample.sql)，来源及映射见[数据库设计 §7](database-design.md)。静态稿不提供业务数据。
 
 ---
 
@@ -485,5 +485,5 @@
 ## 10. 下一步
 
 1. 评审本文件，重点确认 §8 的 D-01～D-10 与模块边界是否接受（尤其 `astra-core` / `astra-workbench` 的职责切分与 Tool 接口归属）。
-2. 进入步骤 3：**原型评审/页面与交互设计（Figma 输入）**，以 `docs/requirements.md` 和本领域模型为准；旧原型仅作视觉/文案参考。
+2. **页面与交互设计**以 `docs/requirements.md` 和本领域模型为准；双栏视觉参考见[图号索引](prototype-inventory.md)。
 3. 同步开展步骤 4（数据库设计，按 §7 实体与模块归属）与步骤 5（OpenAPI 契约），两边用 §5 的关键用例做交叉校验。

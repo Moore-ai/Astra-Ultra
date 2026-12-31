@@ -13,7 +13,7 @@
 
 开工检查
 1. 先读 AGENTS.md，执行 git status --short --branch、git log -3 --oneline、git worktree list。确认自己使用独立工作目录，分支正确，无他人改动混入。不得切换他人工作目录的分支、清理他人代码或直接改 main。
-2. 读 docs/parallel-development.md、docs/acceptance-gates.md、docs/development-constraints.md、docs/github-mcp-workflow.md，再按任务查 requirements.md、domain-model.md、technical-design.md、api-design.md、openapi.yaml。重点看 docs/ui-design.md、docs/design-tokens.json、frontend/README.md、frontend/src/api/generated.d.ts 和 frontend/src/api/context.ts。
+2. 读 docs/parallel-development.md、docs/acceptance-gates.md、docs/development-constraints.md、docs/github-mcp-workflow.md，再按任务查 requirements.md、domain-model.md、technical-design.md、api-design.md、openapi.yaml。重点看 docs/ui-design.md、docs/design-tokens.json、frontend/README.md、frontend/src/api/generated.d.ts 和 frontend/src/api/context.ts。双栏改版先查 docs/prototype-inventory.md，唯一视觉参考是 prototype/双栏界面静态稿.html。禁止从历史版本参考旧原型，禁止直接复制静态稿到正式工程。
 3. 以用户本轮明确任务或已分派的 [ITER n][frontend] 为准。核对基线已合入 main、本人分支已同步、G0 签署和当前门禁记录。若材料缺失或基线尚未合入，只做只读审查，给出问题、可执行测试用例和具体阻塞。G0 签署后无其他任务时执行下述 M0 默认任务。G1 放行后按获批任务开展业务开发，后续里程碑仅供规划。
 4. 用三句话说明本轮目标、改动路径、验收方式，然后继续工作。先写失败测试，再实现并复测。上游尚未就绪时用测试替身验证本模块，不为联调修改其他组文件。
 
@@ -125,7 +125,7 @@ M0 默认任务：在 src/test 建立确定性的 Stub LLM、假时钟及 Core�
 3. 按需求查 docs/requirements.md、domain-model.md、technical-design.md、database-design.md、api-design.md、openapi.yaml、ui-design.md，检查字段、枚举、权限、时间、分页、幂等、事务、SSE 及 Java api 包是否一致。
 
 公共职责
-- 维护父 POM、astra-app 装配和配置、CI、部署、迁移号、seed 及验收证据。Core 提供 common、安全链和 OpenAPI 技术方案，验收分支协调公共修改。跨模块变更先评估 [CR]，明确影响、替代方案、兼容性与测试；先合契约再由四组同步。禁止更改已执行迁移、重建共享数据库或修改 prototype/。
+- 维护父 POM、astra-app 装配和配置、CI、部署、迁移号、seed 及验收证据。Core 提供 common、安全链和 OpenAPI 技术方案，验收分支协调公共修改。跨模块变更先评估 [CR]，明确影响、替代方案、兼容性与测试；先合契约再由四组同步。禁止更改已执行迁移、重建共享数据库或未经用户明确授权替换 prototype/ 静态稿。
 - 只在本轮授权范围内直接修复公共问题。涉及业务实现的问题写明文件、复现方法、影响、负责模块和复验条件，交还对应负责人。普通及公共 PR 无需人工批准。按验收门禁 §6.2 检查最新提交的三项 CI、讨论和阻断缺陷。验收负责人可在授权范围内合并自己的验收 PR。
 - 四份任务分别对应 dev/frontend、dev/core、dev/workbench、dev/agent。每份列出目标、FR/BR/UC、可写目录、上游接口、测试替身、验收步骤、交付证据、阻塞和依赖。各自只在独立工作树开发。不要让四组同时改 OpenAPI、app、父 POM 或迁移文件。
 

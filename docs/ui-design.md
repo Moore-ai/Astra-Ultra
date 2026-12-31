@@ -5,13 +5,13 @@
 | 文档版本 | v1.0（步骤三设计交付，待评审） |
 | 日期 | 2026-12-27 |
 | 状态 | Draft for Review |
-| 输入依据 | `docs/requirements.md` v0.1、`docs/prototype-inventory.md` v1.3、`docs/domain-model.md` v0.1（三份均已定稿，本次不改） |
-| 视觉参考 | 冻结原型 `prototype/fusion.html` / `prototype/fusion.css` / `prototype/fusion-work.css` / `prototype/assistant.css`（只读参考，本次不改任何原型文件） |
+| 输入依据 | [需求规格](requirements.md)、[领域模型](domain-model.md) |
+| 改版唯一视觉参考 | [双栏界面静态稿](../prototype/双栏界面静态稿.html) · [图号、阶段和使用边界](prototype-inventory.md) |
 | 配套文件 | `docs/design-tokens.json`（结构化 token，与 §2 一一对应） |
 | 目标工程 | 前端 Vue 3 + TS + Vite（`astra-web`）；后端 Spring Boot 3 多模块。本文只做 UI/UX 与设计交付，不含接口、库表与业务代码 |
 | 设计基线 | 桌面优先；Figma 以 **1440×900** 为基准画板，**≥1024** 为适配验收重点，更窄按 §2.4.6 降级 |
 
-> 本文只新增设计文档，不修改 `requirements.md` / `prototype-inventory.md` / `domain-model.md` 及任何原型文件。文中 `FR-*`、`BR-*`、`UC-*` 编号均引用 `requirements.md`；状态枚举引用 `domain-model.md` §4。
+> **版本边界**：下文的固定侧栏、工作台首页、Agent 弹窗及相关尺寸记录改版前的 P0 设计。双栏目标为常驻 Agent、右侧消息和可切换的业务标签页。下文“原型”、差异表和 `source=prototype` 均为历史来源说明，不指向双栏稿，也不要求查阅旧文件。正式业务状态、权限和审批继续遵循 `requirements.md` 与 `domain-model.md`，视觉迁移不自动变更验收条款。
 
 ---
 
@@ -79,7 +79,7 @@
 | G-3 | **一个 Agent，处处一致** | 所有 AI 入口打开同一个弹窗、同一套对话气泡/执行过程时间线/审批卡片/证据 chip；不存在第二个 AI 界面或旧助手残留 |
 | G-4 | **去演示感、去业务逻辑混入** | 界面不出现模拟/演示/时点/工单/本地规则等字样与开关；不出现原型中的模拟按钮；前端只展示服务端状态，不推导业务结论 |
 | G-5 | **角色边界清楚且克制** | 管理员看不到工作台/消息/Agent 入口，业务用户看不到系统管理；越权统一走无权限页并说明原因与下一步 |
-| G-6 | **延续原型并工程化** | 沿用原型色板（蓝 `#1B63E0` + 青 `#0E7C86`）、212px 侧栏、12px 卡片圆角、轻阴影与组件语汇；全部值落入 `design-tokens.json`，Figma 与前端一致 |
+| G-6 | **视觉与工程实现** | 双栏改版按静态稿对照布局、层级和信息密度，组件使用 `design-tokens.json`，Figma 与前端一致。迁移前的侧栏宽度不约束双栏分配 |
 
 ### 1.2 设计原则
 
@@ -121,7 +121,7 @@
 
 ## 2. 设计 Token
 
-> 全部 token 同时存在于 `docs/design-tokens.json`。标注 `source=prototype` 的取自冻结原型 CSS（`fusion.css` / `fusion-work.css` / `assistant.css`）；标注「新增」的为原型没有、正式版补齐的定义，需在评审中确认。Figma 中同名建立 Color / Text / Effect / Number Variables，分组名与 token 路径一致（如 `color/bg/page`、`type/pageTitle`）。
+> 全部 token 同时存在于 `docs/design-tokens.json`。来源标记仅记录沿革。Figma 中同名建立 Color / Text / Effect / Number Variables，分组名与 token 路径一致（如 `color/bg/page`、`type/pageTitle`）。
 
 ### 2.1 命名规范
 
@@ -538,7 +538,7 @@
 |---|---|
 | 风格 | 线性图标，24×24 网格，`stroke-width: 1.7`，`stroke-linecap/linejoin: round`，`fill: none`，`currentColor`；填充仅用于极少数状态（如 AI 徽标内的星形） |
 | 尺寸 | 13/14/15/16 用于按钮、标签、元信息；17/18 用于导航/输入前置；20/22 用于主导航；26/28 用于空态/无权限 |
-| 来源 | 原型 `fusion-ui.js` 内联 `IC` 图标集（冻结参考，可直接复制 SVG path 到 Figma 组件）；新增图标按同规格绘制，推荐来自 Lucide（ISC 许可）同几何图标 |
+| 来源 | 使用正式前端已有图标组件；新增图标按同规格绘制，第三方资源遵守许可与依赖评审规则 |
 | Figma 组织 | 页面 `01 Foundations` 内建 `Icons` 组件集：`Icon/<name>`，属性 `size`（13/14/15/16/17/18/20/22/26/28）、`color` 绑定文字色；命名与下表一致 |
 
 **原型已有图标（保留）**：`work, msgs, ai, contacts, review, dash, admin, search, bell, plus, send, close, chev, arrowl, arrowr, refresh, download, doc, copy, check, checkc, alert, clock, users, building, more, shield, db, cpu, edit, trash, info, lock, eye, play, link, target, brain, puzzle, folder, flag, layer, scale`。
@@ -2145,7 +2145,7 @@
 11. **去演示词**：组件默认文案、占位符、tooltip、示例数据中不得出现「模拟/演示/本地规则/时点/工单/样例/预设/试跑/失败注入」等（§8.3）。
 12. **禁止伪造状态**：不写死连接延迟/在线状态/未读数/成功率；不显示未由服务端返回的计数或对象编号。
 13. **A11y**：所有 icon-only 按钮有 `aria-label`；弹窗焦点陷阱 + Esc 关闭（除说明的例外）+ 焦点归还；流式回答容器 `aria-live="polite"`；颜色不作为唯一状态表达（同时有文字/图标）。
-14. **不保留的组件**：不复刻旧 `.aw-*` 内嵌助手、`.msg-ai-drawer`、`.ai-*` 独立页三栏、`.simrow` 模拟条、身份切换弹窗、授权申请面板；如未来复用原型 CSS class，需重命名为语义组件并走 token。
+14. **不保留的组件**：不复刻场景独立助手、独立 AI 页面、模拟条、身份切换弹窗或授权申请面板。双栏共用一个 Agent，样式使用正式设计 token。
 
 ---
 
@@ -2474,7 +2474,7 @@ Figma 文件命名：`Astra · 正式版 UI/UX（P0）`；版本号 `v1.0`。页
 | Agent（UC-05/06/07） | 三种入口、`@this` chip、流式、时间线、审批卡片四态、证据引用、错误/重试/停止、历史 | 走通 F-04/F-05/F-06；`AG-01~12` 全覆盖；无个人记忆/个人 Skill 入口 |
 | 系统管理（UC-08） | 4 tab、启停、角色修改与保护、Skill 表单与白名单、模型脱敏与连通性测试、审计筛选分页 | 走通 F-07 / F-09；无数据导入/超时/监控/检索参数/全局 Prompt |
 | 角色边界 | 管理员/业务导航与 403、禁用按钮 | 对照 §3.5 矩阵逐项核对 |
-| 视觉口径 | 主色/侧栏/圆角/阴影/标签色与原型一致；手机端仅降级可用 | 与原型基线截图对比无突兀偏离（色值/间距按 token） |
+| 视觉口径 | 双栏迁移按对应图号核对版面和信息层级；手机端仅降级可用 | 对照静态稿和正式页面截图，色值与间距按 token，预览缩放不作为响应式实现 |
 
 ### 7.10 开发对接映射（建议命名，不强制代码结构）
 

@@ -8,7 +8,7 @@
 | 依据 | `docs/requirements.md`、`docs/domain-model.md`、`docs/ui-design.md`、`docs/database-design.md`、`docs/technical-design.md`、`docs/openapi.yaml`、`docs/api-design.md` |
 | 配套 | `docs/acceptance-gates.md`（验收门禁与检查表） |
 
-> 本文件把前 6 步的决策固化为开发约束。**技术方案 §11 的 TD-01～TD-10 默认决策视为已批准基线**；与 `AGENTS.md`、需求文档冲突时，先停下更新文档并评审，不允许在代码里私自选择。原型 `prototype/` 永远只读。
+> 本文件把前 6 步的决策固化为开发约束。**技术方案 §11 的 TD-01～TD-10 默认决策视为已批准基线**；与 `AGENTS.md`、需求文档冲突时，先停下更新文档并评审，不允许在代码里私自选择。双栏静态稿的使用边界见 [图号索引](prototype-inventory.md)。
 
 ---
 
@@ -90,7 +90,7 @@
 2. **分支命名与归属**：四个长期模块开发分支 `dev/frontend`、`dev/core`、`dev/workbench`、`dev/agent`（已创建）；功能模块 agent 只能在自己的 `dev/<module>` 分支开发/提交，PR 固定 `dev/<module> → main`，禁止直接改 `main` 或其他模块分支。经验收负责人同意的短期子分支用 `feat/<module>-<简述>` / `fix/<module>-<简述>`，必须从对应 `dev/<module>` 切出、只能合回对应 `dev/<module>`，不得直接向 `main` 提 PR。验收负责人非合并改动使用 `chore/acceptance-<简述>` 分支并走 PR；用户指令的文档/临时任务按用户指定分支。
 3. **提交信息**：采用 Conventional Commits，例如 `feat(core): message send idempotency`、`fix(workbench): reply marks question replied`、`docs(api): ...`、`test(agent): approval timeout`；一次提交聚焦一个主题，避免把格式化与业务改动混在一起。
 4. **PR 描述必须包含**：变更目的、关联 `FR-*/BR-*/UC-*`/Issue、涉及模块、变更文件/迁移/契约、验证命令与结果（含失败说明）、风险/回滚、截图（前端改动）。
-5. **原型只读**：PR 不得包含 `prototype/**` 变更；不得从 `prototype/` 复制 JS/CSS/HTML 到正式代码。
+5. **视觉参考只读**：功能 PR 不得包含 `prototype/**` 变更。仅在用户明确授权替换底稿时，由验收负责人单独提交底稿和配套文档，在 PR 中说明授权、来源及校验结果。不得将 HTML/CSS/JS 复制到正式代码。
 6. **禁止提交**：`node_modules/`、`frontend/dist/`、`backend/**/target/`、`.env`、真实密钥/密码/API Key、日志、IDE 配置、本地数据库文件、临时截图/工具输出（`.gitignore` 已覆盖，发现误提交需立即移除并轮换密钥）。
 7. **合并方式**：所有 PR 合入 `main` 使用 **Create a merge commit**（GitHub Merge pull request），保留 PR 头提交和分支汇合历史；不使用 Squash and merge / Rebase and merge。合并前分支必须包含最新 `main`、三项 CI 全绿且无未解决讨论；禁止跳过门禁强制合并（例外流程见 `acceptance-gates.md`）。合并到 `main` 只能由验收/合并负责人执行（用户明确要求除外），模块 agent 不得自行合并。
 8. **并发冲突**：跨模块接口/公共 DTO 变更先合并契约（`docs/openapi.yaml` + 公共接口 PR）再由各模块跟进；文件冲突由对应 owner 协商解决，不直接覆盖他人改动。
@@ -212,14 +212,14 @@
 2. **需求追踪**：每个 PR/提交说明必须写关联 `FR-*/BR-*/UC-*`；新增/调整行为先更新需求文档并评审；不允许“代码先做、文档后补”的无记录变体。
 3. **文档同步时机**：接口变更→OpenAPI+api-design；表结构→database-design + 迁移 + 样例说明；UI 规范/token→ui-design/design-tokens；模块/技术选型→domain/technical；每次同步在 PR 中列出。
 4. **假设与未决项**：未决事项记录在对应文档的待评审表（domain D-*、ui A-*、技术 TD-*、API-*、DB-*）；采用默认假设时在实现/PR 中注明，确认后先更新文档。
-5. **原型约束**：`prototype/` 只读；文档中涉及原型的描述以 `prototype-inventory.md` 分类为准；禁止新增原型依赖或回改原型。
+5. **视觉参考**：双栏改版仅参照[静态稿](../prototype/双栏界面静态稿.html)，按[索引](prototype-inventory.md)区分阶段。禁止回查旧原型作为实现依据，禁止引入静态稿依赖。
 6. **文档格式**：中文 UTF-8；表格/结构化列表；链接使用仓库相对路径；避免过时截图/命令；新增文件同步更新 `AGENTS.md` 目录树与进度。
 
 ---
 
 ## 13. 明确禁止清单（速查）
 
-- ❌ 修改/移动/删除 `prototype/**`，或在正式代码 import/读取/复制 `prototype/` 文件/规则/HTML/CSS/JS。
+- ❌ 未经用户明确授权变更 `prototype/**`，或在正式代码 import/读取/复制 `prototype/` 文件/规则/HTML/CSS/JS。
 - ❌ 在 `astra-core` 引入 workbench/agent 依赖，或任何反向/循环依赖；跨模块直接注入 Mapper/Entity。
 - ❌ 手改数据库结构而不写 Flyway/不更新数据库设计文档；把样例数据/占位密钥带入生产。
 - ❌ 新增未评审依赖（含 Lombok、其他 UI 库、Agent 框架、WebSocket 等）；引入独立 AI 页面/按场景独立 AI 服务。

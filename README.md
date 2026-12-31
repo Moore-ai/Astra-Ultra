@@ -2,6 +2,8 @@
 
 事件协同办公应用。查看 [交接摘要与验收门禁](docs/acceptance-gates.md#9-基线核验记录)、[P0 归档](docs/archive/p0/README.md)、[并行开发指南](docs/parallel-development.md) 和 [GitHub 协作流程](docs/github-mcp-workflow.md)。
 
+界面改版：[双栏界面静态稿](prototype/双栏界面静态稿.html)（下载后用浏览器离线打开） · [8 张图的适用范围](docs/prototype-inventory.md)。
+
 ## 启动四服务
 
 在仓库根目录使用 Docker Engine（Linux 容器）、支持 `--wait` 的 Compose v2、Python 3、JDK 17 和 Maven 3.9+。后端镜像只复制宿主机打包生成的 JAR，启动 Compose 前需先在 `backend/` 执行 `mvn -B -DskipTests package`（合并门禁仍按下方 PR 验收执行完整 `verify`）。下面以 PowerShell 为例。首次在独立开发目录生成随机凭据，已有 `.env` 时保留原文件，跳过第一行。也可复制 [.env.example](.env.example) 并自行填写独立密钥。LLM 加密密钥是 32 字节随机值的 Base64 编码。

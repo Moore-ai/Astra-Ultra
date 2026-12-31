@@ -4,12 +4,12 @@
     "version": "1.0.0",
     "status": "draft-for-review",
     "date": "2026-12-27",
-    "basis": "fusion.css / fusion-work.css / assistant.css（冻结原型，仅作参考）",
+    "basis": "P0 设计基线；双栏改版视觉参考见 docs/prototype-inventory.md",
     "companion": "docs/ui-design.md",
     "units": "px",
     "rules": [
       "所有颜色、字体、间距、圆角、阴影优先引用本文件 token，不在页面中写裸值",
-      "标注 source=prototype 的取值来自原型 CSS；source=new 为正式版新增并需评审",
+      "source=prototype 仅记录历史来源，不从双栏静态稿提取取值；source=new 为正式版新增并需评审",
       "业务状态到标签 tone 的映射见 statusMap，前端不得自行发明状态色"
     ]
   },
