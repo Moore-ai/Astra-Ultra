@@ -67,7 +67,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class AgentRuntime implements RunResumeTrigger {
   private static final Logger log = LoggerFactory.getLogger(AgentRuntime.class);
-  private static final int TOOL_TRANSCRIPT_MAX = 4000;
 
   private final AgentRunRepository runs;
   private final AgentSessionRepository sessions;
@@ -196,6 +195,7 @@ public class AgentRuntime implements RunResumeTrigger {
           "发起 Agent 运行", AuditService.Result.SUCCESS, requestId));
     }
 
+    ToolFailureStreak failures = new ToolFailureStreak();
     boolean waitForApproval = false;
     try {
       while (true) {
@@ -268,7 +268,7 @@ public class AgentRuntime implements RunResumeTrigger {
         if (stepResult.failure() != null) {
           LlmStreamEvent.Failed failure = stepResult.failure();
           ErrorCode code = parseErrorCode(failure.code());
-          failRun(run, code, safeMessage(failure.message(), "模型服务暂时不可用"),
+          failRun(run, code, "模型服务暂时不可用",
               failure.retryable(), stepResult.text(), List.of(), sliceStart);
           return;
         }
@@ -292,8 +292,11 @@ public class AgentRuntime implements RunResumeTrigger {
           if (current == null || current.status() != AgentRunStatus.RUNNING) {
             return;
           }
-          HandleResult handled = handleToolCall(current, actor, allowedTools, call, step, requestId,
-              sliceStart);
+          HandleResult handled = handleToolCall(current, actor, allowedTools, call, failures);
+          if (handled == HandleResult.REPEATED_FAILURE) {
+            stopRepeatedFailure(current, sliceStart);
+            return;
+          }
           if (handled == HandleResult.PAUSED) {
             paused = true;
             break;
@@ -418,33 +421,27 @@ public class AgentRuntime implements RunResumeTrigger {
       LlmMessage assistant = LlmMessage.assistantToolCalls(List.of(new LlmToolCall(
           callId, call.toolName().wireName(), AgentJson.write(json, call.arguments()))));
       result.add(assistant);
-      result.add(LlmMessage.tool(callId, call.toolName().wireName(), toolTranscript(call)));
+      result.add(LlmMessage.tool(callId, call.toolName().wireName(), ToolTranscript.encode(json, call)));
     }
     return result;
   }
 
-  private String toolTranscript(ToolCall call) {
-    String content;
-    if (call.status() == ToolCallStatus.SUCCEEDED) {
-      String data = call.resultData() == null ? ""
-          : "；数据：" + AgentJson.write(json, call.resultData());
-      content = call.resultSummary() + data;
-    } else if (call.status() == ToolCallStatus.FAILED) {
-      content = "工具执行失败：" + (call.errorMessage() == null ? call.resultSummary()
-          : call.errorMessage());
-    } else if (call.status() == ToolCallStatus.REJECTED
-        || call.status() == ToolCallStatus.CANCELLED) {
-      content = "工具未执行：" + (call.resultSummary().isBlank() ? "用户取消或审批已失效"
-          : call.resultSummary());
-    } else {
-      content = "工具尚未执行";
-    }
-    return truncate(content, TOOL_TRANSCRIPT_MAX);
+  private void stopRepeatedFailure(AgentRun run, long sliceStart) {
+    locks.withLock(AgentLocks.runKey(run.id()), () -> transactions.inTransaction(() -> {
+      if (cancelledRuns.contains(run.id())) {
+        return;
+      }
+      if (timeoutExceeded(run.id(), sliceStart)) {
+        timeoutRun(run, sliceStart);
+        return;
+      }
+      failRun(run, ErrorCode.INTERNAL_ERROR, "工具重复失败，已停止执行", false, "", List.of(),
+          sliceStart);
+    }));
   }
 
   private HandleResult handleToolCall(AgentRun run, CurrentUser actor, List<ToolName> allowedTools,
-                                      LlmToolCall call, int step, String requestId,
-                                      long sliceStart) {
+                                      LlmToolCall call, ToolFailureStreak failures) {
     ToolName toolName = ToolName.find(call.name())
         .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_ERROR,
             "模型请求了未注册的 Tool"));
@@ -458,7 +455,7 @@ public class AgentRuntime implements RunResumeTrigger {
           ToolCallStatus.FAILED, toolName.readOnly(), error, null, error, now, null, now));
       appendToolCallTrace(failed);
       appendToolResultTrace(failed, List.of());
-      return HandleResult.DONE;
+      return HandleResult.after(failed, failures);
     }
 
     String argumentsSummary = safeArgumentSummary(handler, arguments);
@@ -468,7 +465,7 @@ public class AgentRuntime implements RunResumeTrigger {
           ToolCallStatus.FAILED, toolName.readOnly(), error, null, error, now, null, now));
       appendToolCallTrace(failed, argumentsSummary);
       appendToolResultTrace(failed, List.of());
-      return HandleResult.DONE;
+      return HandleResult.after(failed, failures);
     }
 
     String validationError = validateArguments(actor, handler, arguments);
@@ -478,12 +475,12 @@ public class AgentRuntime implements RunResumeTrigger {
           truncate(validationError, 500), now, null, now));
       appendToolCallTrace(failed, argumentsSummary);
       appendToolResultTrace(failed, List.of());
-      return HandleResult.DONE;
+      return HandleResult.after(failed, failures);
     }
 
     if (toolName.readOnly()) {
-      executeReadOnly(run, actor, handler, arguments, argumentsSummary);
-      return HandleResult.DONE;
+      ToolCall result = executeReadOnly(run, actor, handler, arguments, argumentsSummary);
+      return HandleResult.after(result, failures);
     }
 
     boolean waiting;
@@ -532,8 +529,8 @@ public class AgentRuntime implements RunResumeTrigger {
         ? HandleResult.PAUSED : HandleResult.STOPPED;
   }
 
-  private void executeReadOnly(AgentRun run, CurrentUser actor, ToolHandler handler,
-                               Map<String, Object> arguments, String argumentsSummary) {
+  private ToolCall executeReadOnly(AgentRun run, CurrentUser actor, ToolHandler handler,
+                                   Map<String, Object> arguments, String argumentsSummary) {
     OffsetDateTime now = OffsetDateTime.now(clock);
     ToolCall executing = toolCalls.insert(new ToolCall(0, run.id(), handler.name(), arguments,
         ToolCallStatus.EXECUTING, true, "", null, null, now, now, null));
@@ -567,6 +564,7 @@ public class AgentRuntime implements RunResumeTrigger {
     }
     toolCalls.updateIfStatus(finished, ToolCallStatus.EXECUTING);
     appendToolResultTrace(finished, refs);
+    return finished;
   }
 
   private void finalizeSuccess(AgentRun run, CurrentUser actor, String text, String requestId,
@@ -773,7 +771,13 @@ public class AgentRuntime implements RunResumeTrigger {
     return ErrorCode.LLM_UPSTREAM_ERROR;
   }
 
-  private enum HandleResult { DONE, PAUSED, STOPPED }
+  private enum HandleResult {
+    DONE, PAUSED, STOPPED, REPEATED_FAILURE;
+
+    static HandleResult after(ToolCall call, ToolFailureStreak failures) {
+      return failures.observe(call) ? REPEATED_FAILURE : DONE;
+    }
+  }
 
   private static final class PauseStateRaceException extends RuntimeException {
     private PauseStateRaceException() {

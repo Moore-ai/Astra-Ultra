@@ -71,24 +71,29 @@ public class PromptBuilder {
     if (refs == null || refs.isEmpty()) {
       return "";
     }
-    StringBuilder out = new StringBuilder();
+    // Resolve every ref, including those whose descriptions will not fit.
+    StringBuilder ids = new StringBuilder("工具参数使用下列内部数字 ID，禁止从业务编号推算。");
+    StringBuilder details = new StringBuilder();
     for (AgentContextRef ref : refs) {
       String line;
       switch (ref.type()) {
         case EVENT -> {
           WorkbenchQueryService.Event event = workbench.analyzeEvent(actor, ref.id());
+          ids.append("\n事件 eventId=").append(event.id()).append(" 业务编号 ").append(event.code());
           line = "事件 " + event.code() + "（" + event.title() + "）进展：" + safe(event.progressSummary())
               + "；下一步：" + safe(event.nextStep())
               + "；问题数：" + event.questions().size() + "；任务数：" + event.tasks().size()
-              + "；证据消息编号：" + event.evidenceMessageIds();
+              + "；证据消息内部 ID：" + event.evidenceMessageIds();
         }
         case QUESTION -> {
           WorkbenchQueryService.Question q = workbench.requireQuestion(actor, ref.id());
+          ids.append("\n问题 questionId=").append(q.id()).append(" 业务编号 ").append(q.code());
           line = "问题 " + q.code() + "（" + q.title() + "）描述：" + safe(q.questionText())
               + "；状态：" + safe(q.status());
         }
         case CONVERSATION -> {
           ConversationQuery.Conversation c = conversations.requireReadable(actor, ref.id());
+          ids.append("\n会话 conversationId=").append(c.id()).append(" 业务编号 ").append(c.code());
           line = "会话 " + c.code() + "（" + c.name() + "）";
         }
         case MESSAGE -> {
@@ -98,20 +103,29 @@ public class PromptBuilder {
             throw new com.astra.common.error.BusinessException(
                 com.astra.common.error.ErrorCode.NOT_FOUND, "上下文消息不存在或不可访问");
           }
+          ids.append("\n消息 messageId=").append(m.id()).append(" conversationId=")
+              .append(m.conversationId()).append(" 业务编号 ").append(m.code());
           line = "消息 " + m.code() + "（" + m.senderName() + "）：" + truncate(m.content(), 500);
         }
         default -> throw new IllegalArgumentException("Unsupported context ref");
       }
-      if (out.length() + line.length() > MAX_CONTEXT_CHARS) {
-        out.append("\n…（上下文已截断）");
-        break;
+      if (details.length() < MAX_CONTEXT_CHARS) {
+        details.append('\n').append(line);
       }
-      if (!out.isEmpty()) {
-        out.append('\n');
-      }
-      out.append(line);
     }
-    return out.toString();
+    String marker = "\n…（上下文已截断）";
+    if (ids.length() + details.length() <= MAX_CONTEXT_CHARS) {
+      return ids.append(details).toString();
+    }
+    int remaining = MAX_CONTEXT_CHARS - marker.length() - ids.length();
+    if (remaining < 0) {
+      // Never present a partially cut ID as a usable key.
+      return ids.substring(0, ids.lastIndexOf("\n", MAX_CONTEXT_CHARS - marker.length())) + marker;
+    }
+    if (remaining > 0 && Character.isHighSurrogate(details.charAt(remaining - 1))) {
+      remaining--;
+    }
+    return ids.append(details, 0, remaining).append(marker).toString();
   }
 
   public String toJson(Object value) {

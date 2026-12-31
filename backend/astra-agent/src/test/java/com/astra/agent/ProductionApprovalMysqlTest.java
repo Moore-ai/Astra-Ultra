@@ -171,6 +171,54 @@ class ProductionApprovalMysqlTest {
   }
 
   @Test
+  void repeatedFailurePersistsOneTerminalPairAndHistoryReason() {
+    runner().run(context -> {
+      Fixture f = new Fixture(context);
+      f.llm.enqueueToolCall("guess1", "summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[900]}");
+      f.llm.enqueueToolCall("guess2", "summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[9202,9203]}");
+      long id = f.startRun("summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[9204]}");
+      assertThat(f.llm.requestCount()).isEqualTo(3);
+      assertThat(f.runStatus(id)).isEqualTo("FAILED");
+      assertThat(f.traceCount(id, "tool_result")).isEqualTo(3);
+      assertThat(f.traceCount(id, "error")).isEqualTo(1);
+      assertThat(f.traceCount(id, "run_finished")).isEqualTo(1);
+      var run = f.chatService.getRunDetail(f.actor(USER_MAIN), id).run();
+      assertThat(run.errorMessage()).isEqualTo("工具重复失败，已停止执行");
+      assertThat(f.tracePayload(id, "error", "message")).isEqualTo(run.errorMessage());
+      assertThat(f.tracePayload(id, "run_finished", "errorCode")).isEqualTo(run.errorCode());
+      assertThat(f.tracePayload(id, "run_finished", "status")).isEqualTo("FAILED");
+      assertThat(f.auditCount(AuditAction.AGENT_RUN_FINISHED, "FAILED")).isEqualTo(1);
+    });
+  }
+
+  @Test
+  void summaryRoundTripsThroughMysqlAndCoreChecksVisibility() {
+    runner().run(context -> {
+      Fixture f = new Fixture(context);
+      long id = f.startRun("summarize_conversation", "{\"conversationId\":4,\"limit\":1}",
+          "仅覆盖部分消息。");
+      assertThat(f.runStatus(id)).isEqualTo("SUCCEEDED");
+      assertThat(f.toolStatus(id)).isEqualTo("SUCCEEDED");
+      var messages = f.llm.requests.get(1).messages();
+      String content = messages.get(messages.size() - 1).content();
+      assertThat(content.length()).isLessThanOrEqualTo(4000);
+      var root = AgentJson.read(context.getBean(ObjectMapper.class), content,
+          com.fasterxml.jackson.databind.JsonNode.class);
+      assertThat(root.at("/data/coverage").asText()).isEqualTo("PARTIAL");
+      assertThat(root.at("/data/readMessageIds/0").asLong()).isEqualTo(804L);
+      assertThat(root.at("/refs/1/id").asLong()).isEqualTo(804L);
+      long denied = f.startRun("summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[803,900]}", "无法读取。");
+      assertThat(f.toolStatus(denied)).isEqualTo("FAILED");
+      assertThat(f.tracePayload(denied, "tool_result", "resultSummary"))
+          .isEqualTo("部分消息不存在或不可访问");
+    });
+  }
+
+  @Test
   void createQuestionApprovalUsesProductionChainAndWritesExactlyOnce() {
     runner().run(context -> {
       Fixture f = new Fixture(context);

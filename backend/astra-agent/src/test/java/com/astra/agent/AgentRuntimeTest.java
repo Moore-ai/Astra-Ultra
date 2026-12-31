@@ -426,4 +426,97 @@ class AgentRuntimeTest {
     assertThat(h.run(created.runId()).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
     assertThat(h.workbench.questionCreates).hasSize(1);
   }
+
+  @Test
+  void equivalentFailedCallsStopAtThreeAndPublishOneReplayableTerminalPair() {
+    List<Runnable> jobs = new java.util.ArrayList<>();
+    AgentTestHarness h = new AgentTestHarness(jobs::add);
+    h.llm.enqueueToolCall("a", "analyze_event", "{\"eventId\":999,\"focus\":\"进展\"}");
+    h.llm.enqueueToolCall("b", "analyze_event", "{\"focus\":\"进展\", \"eventId\":999}");
+    h.llm.enqueueToolCall("c", "analyze_event", "{\"eventId\":999.0,\"focus\":\" 进展 \"}");
+    h.llm.enqueueToolCall("never", "create_task", "{\"eventId\":2,\"text\":\"不应执行\"}");
+    long id = h.startRun(h.newSession().id(), "分析").runId();
+    List<AgentTraceEvent> live = new java.util.ArrayList<>();
+    try (var subscription = h.eventBus.subscribe(id, live::add)) {
+      jobs.get(0).run();
+    }
+    assertThat(h.llm.callCount()).isEqualTo(3);
+    assertThat(h.run(id).stepCount()).isEqualTo(3);
+    assertThat(h.toolCalls.findByRunId(id)).hasSize(3)
+        .allMatch(call -> call.status() == ToolCallStatus.FAILED);
+    assertThat(h.workbench.taskCreates).isEmpty();
+    assertThat(h.workbench.questionCreates).isEmpty();
+    assertThat(h.runDetail(id).run().status()).isEqualTo(AgentRunStatus.FAILED);
+    assertThat(h.runDetail(id).run().errorCode()).isEqualTo("INTERNAL_ERROR");
+    assertThat(h.runDetail(id).run().errorMessage()).isEqualTo("工具重复失败，已停止执行");
+    assertThat(h.traceTypes(id)).containsOnlyOnce("error", "run_finished")
+        .endsWith("tool_result", "error", "run_finished");
+    var last = live.subList(live.size() - 2, live.size());
+    assertThat(last.get(0).payload()).isEqualTo(java.util.Map.of("code", "INTERNAL_ERROR",
+        "message", "工具重复失败，已停止执行", "retryable", false));
+    assertThat(last.get(1).payload()).isEqualTo(java.util.Map.of("status", "FAILED",
+        "errorCode", "INTERNAL_ERROR"));
+    assertThat(h.traces.replay(id, last.get(0).seq() - 1)).isEqualTo(last);
+    assertThat(h.audits(AuditAction.AGENT_RUN_FINISHED)).hasSize(1);
+    assertAllTraceSchemas(h, id);
+  }
+
+  @Test
+  void successfulReadsIncludingEmptyWindowsResetTheFailureStreak() {
+    AgentTestHarness h = new AgentTestHarness();
+    for (String args : List.of("999", "900", "803", "999", "900", "804")) {
+      h.llm.enqueueToolCall("read", "summarize_conversation",
+          "{\"conversationId\":4,\"messageIds\":[" + args + "]}");
+    }
+    h.llm.enqueueText("已读取两条");
+    long id = h.startRun(h.newSession().id(), "总结").runId();
+    assertThat(h.run(id).stepCount()).isEqualTo(7);
+    assertThat(h.run(id).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+    h.clock.advance(java.time.Duration.ofDays(90));
+    for (int i = 0; i < 4; i++) {
+      h.llm.enqueueToolCall("empty", "summarize_conversation",
+          "{\"conversationId\":4,\"timeRange\":7}");
+    }
+    h.llm.enqueueText("范围内无可见消息");
+    id = h.startRun(h.newSession().id(), "近七天").runId();
+    assertThat(h.run(id).status()).isEqualTo(AgentRunStatus.SUCCEEDED);
+    assertThat(h.toolCalls.findByRunId(id)).hasSize(4)
+        .allMatch(c -> c.status() == ToolCallStatus.SUCCEEDED);
+  }
+
+  @Test
+  void cancellationAndTimeoutWinAtThirdToolResult() {
+    for (boolean cancel : List.of(true, false)) {
+      List<Runnable> jobs = new java.util.ArrayList<>();
+      AgentTestHarness h = new AgentTestHarness(jobs::add);
+      for (int i = 0; i < 3; i++) {
+        h.llm.enqueueToolCall("bad", "analyze_event", "{}");
+      }
+      long id = h.startRun(h.newSession().id(), "分析").runId();
+      try (var subscription = h.eventBus.subscribe(id, event -> {
+        if (event.type() == AgentTraceType.TOOL_RESULT && h.llm.callCount() == 3) {
+          if (cancel) {
+            h.chatService.cancelRun(h.core.requireCurrent(), id, "cancel");
+          } else {
+            h.properties.setRunTimeoutSeconds(0);
+          }
+        }
+      })) {
+        jobs.get(0).run();
+      }
+      assertThat(h.run(id).status()).isEqualTo(cancel ? AgentRunStatus.CANCELLED : AgentRunStatus.TIMEOUT);
+      assertThat(h.traceTypes(id)).containsOnlyOnce("run_finished").endsWith("run_finished");
+      assertThat(h.run(id).errorMessage()).isNotEqualTo("工具重复失败，已停止执行");
+    }
+  }
+
+  @Test
+  void upstreamFailureTextNeverReachesHistoryTracesOrAudit() {
+    AgentTestHarness h = new AgentTestHarness();
+    h.llm.enqueueFailure("LLM_UPSTREAM_ERROR", "私有推理 " + AgentTestHarness.API_KEY, false);
+    long id = h.startRun(h.newSession().id(), "分析").runId();
+    assertThat(h.runDetail(id).run().errorMessage()).isEqualTo("模型服务暂时不可用");
+    assertThat(h.events(id).toString() + h.core.audits)
+        .doesNotContain("私有推理", AgentTestHarness.API_KEY);
+  }
 }

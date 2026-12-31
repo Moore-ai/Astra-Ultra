@@ -310,7 +310,7 @@ public final class AgentTestHarness {
       names.put(id, name);
     }
 
-    private void putMessage(long id, long conversationId, long senderId, String content,
+    void putMessage(long id, long conversationId, long senderId, String content,
                             OffsetDateTime sentAt) {
       messages.put(id, new Message(id, "M-" + id, conversationId, senderId, names.get(senderId),
           content, sentAt, null, Set.of()));
@@ -576,6 +576,7 @@ public final class AgentTestHarness {
 
   public static final class ScriptedLlmClient implements LlmClient {
     private final Deque<Step> steps = new ArrayDeque<>();
+    public java.util.function.Consumer<LlmRequest> onRequest = request -> {};
     public final List<LlmRequest> requests = new ArrayList<>();
     public final List<LlmConnection> connections = new ArrayList<>();
 
@@ -630,6 +631,7 @@ public final class AgentTestHarness {
     @Override
     public LlmStream stream(LlmConnection connection, LlmRequest request) {
       requests.add(request);
+      onRequest.accept(request);
       connections.add(connection);
       Step selected = steps.isEmpty()
           ? new Step(List.of(new LlmStreamEvent.Completed("stop")), null) : steps.poll();
