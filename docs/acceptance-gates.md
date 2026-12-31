@@ -178,7 +178,7 @@
 
 - [ ] Docker Compose 启动 mysql/redis/backend/frontend；healthcheck 正常；`/actuator/health` 仅健康信息。
 - [ ] Nginx：静态资源缓存、SPA history fallback、`/api` 反代、SSE 关闭 `proxy_buffering`/长读超时/无 gzip 干扰；刷新深层路由不 404。
-- [ ] 环境变量覆盖默认配置；`.env` 不入库；生产 profile 不导入样例/不启用 Swagger UI 公开暴露（按部署策略）。
+- [ ] 环境变量覆盖默认配置；`.env` 不入库；生产 profile 不导入样例/不启用 Swagger UI 公开暴露（按部署策略）。Compose 默认 `db-seed` 仅用于本地演示/测试，生产设置 `ASTRA_SEED_SAMPLE=false` 或不启用该服务。
 - [ ] 服务重启/SSE 重连/Agent 中断恢复行为可接受；日志含 requestId 便于排查；无敏感日志。
 - [ ] 演示脚本：账号准备、样例数据、模型配置、核心演示路径（UC-01～08）预演通过；备份/重置方式明确。
 
@@ -196,7 +196,7 @@
 | 前端单测 | `npm run test:unit`（`frontend/`） | 必须通过；关键组件/store 有测试 |
 | 契约校验 | `npm run api:check`（frontend）及后端契约测试 | PR 改接口时必跑；G1 起每次 CI |
 | 数据库迁移/样例 | 空 MySQL 8 执行 Flyway + 导入 seed（Docker/CI 脚本） | G1/G5 必跑；变更迁移必跑 |
-| Compose / E2E | 根目录 `docker compose up -d --build --wait --wait-timeout 240`，在 frontend 设置 `ASTRA_E2E_URL` 后 `npm run test:e2e` | G1 启动冒烟。G2～G5 各里程碑对应用例必须通过；G5 全量 |
+| Compose / E2E | 根目录先 `cd backend && mvn -B -DskipTests package`，再 `docker compose up -d --build --wait --wait-timeout 240`（校验 `db-seed` 与样例数据），在 frontend 设置 `ASTRA_E2E_URL` 后 `npm run test:e2e` | G1 启动冒烟。G2～G5 各里程碑对应用例必须通过；G5 全量 |
 | 视觉/可访问性检查 | 关键页截图对比 + 手工检查（记录到验收记录） | G3/G5 前完成 |
 | OpenAPI diff* | 运行时 Springdoc 与 `docs/openapi.yaml` 对比 | G4/G5 前无未解释差异 |
 
@@ -222,6 +222,7 @@
 - 分支须包含最新 `main`。最新提交对应的 `backend`、`frontend`、`compose` 必须全部通过，所有讨论已解决且无 S0/S1 缺陷。前端改动附关键页面截图/录屏；接口/迁移改动附对应文档与测试结果。
 - 共享账号的验收结论和复验记录写在 PR 时间线，标明核对人或角色、所审提交 SHA、CI 证据和剩余阻断项。关联 Issue 跟踪修复与进度，具体见 [GitHub 协作流程](github-mcp-workflow.md)。
 - 阻断项：任何 S0/S1；密钥泄露；`prototype/` 被修改；跨模块 Mapper 违规；未更新 OpenAPI 的接口变更；未提供迁移脚本的表结构变更；跳过测试。
+- 所有 PR 合入 `main` 使用 **Create a merge commit**（不使用 Squash and merge / Rebase and merge）。合并完成以 PR 的 `Merged` 状态、merge commit 进入 `main` 的历史且包含两个 parent 为准（历史 squash 提交不重写）。核验与模块分支同步见 [GitHub 协作流程 §6.1](github-mcp-workflow.md#61-分支与提交)。
 - 合并后 `main` 立即触发完整 CI；失败则回滚或负责人立即修复（S0/S1 需记录事故说明）。
 
 ### 6.3 豁免流程

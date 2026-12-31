@@ -92,7 +92,7 @@
 4. **PR 描述必须包含**：变更目的、关联 `FR-*/BR-*/UC-*`/Issue、涉及模块、变更文件/迁移/契约、验证命令与结果（含失败说明）、风险/回滚、截图（前端改动）。
 5. **原型只读**：PR 不得包含 `prototype/**` 变更；不得从 `prototype/` 复制 JS/CSS/HTML 到正式代码。
 6. **禁止提交**：`node_modules/`、`frontend/dist/`、`backend/**/target/`、`.env`、真实密钥/密码/API Key、日志、IDE 配置、本地数据库文件、临时截图/工具输出（`.gitignore` 已覆盖，发现误提交需立即移除并轮换密钥）。
-7. **合并方式**：默认 squash merge 保持线性历史；合并前分支必须包含最新 `main`、三项 CI 全绿且无未解决讨论；禁止跳过门禁强制合并（例外流程见 `acceptance-gates.md`）。合并到 `main` 只能由验收/合并负责人执行（用户明确要求除外），模块 agent 不得自行合并。
+7. **合并方式**：所有 PR 合入 `main` 使用 **Create a merge commit**（GitHub Merge pull request），保留 PR 头提交和分支汇合历史；不使用 Squash and merge / Rebase and merge。合并前分支必须包含最新 `main`、三项 CI 全绿且无未解决讨论；禁止跳过门禁强制合并（例外流程见 `acceptance-gates.md`）。合并到 `main` 只能由验收/合并负责人执行（用户明确要求除外），模块 agent 不得自行合并。
 8. **并发冲突**：跨模块接口/公共 DTO 变更先合并契约（`docs/openapi.yaml` + 公共接口 PR）再由各模块跟进；文件冲突由对应 owner 协商解决，不直接覆盖他人改动。
 9. **GitHub/MCP 协作**：MCP 配置/API Key、模块分支 `dev/<module>`、PR、`[CR]` 变更请求 Issue、第 N 轮 `[ITER n][module]` 迭代任务 Issue、验收/合并负责人评估与合并 main 的规则见 `docs/github-mcp-workflow.md`；功能模块不得直接改 `main` 或其他分支、不得自行合并 PR；越界/新需求先提 Issue，不得先写代码。当前无模块负责人独立 GitHub 账号映射，使用共享账号 `zxyzsszws` + 标签/用户转发，不使用 Copilot coding agent。
 
