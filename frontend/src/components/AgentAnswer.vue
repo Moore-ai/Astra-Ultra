@@ -53,6 +53,7 @@ const runStatusLabels: Record<RunStatus, string> = {
 }
 
 const toolLabels: Record<Schemas['ToolName'], string> = {
+  query_workbench: '工作台查询',
   analyze_event: '事件分析',
   summarize_conversation: '会话摘要',
   draft_reply: '回复草拟',

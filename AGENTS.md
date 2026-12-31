@@ -113,11 +113,11 @@ D:\edge\design\
 | 前端 | Vue 3 + TypeScript + Vite + Pinia + Vue Router；Element Plus 按需；设计 token 以 `docs/design-tokens.json` 为准；只通过 REST/SSE 交互，不承载权限/业务规则 |
 | 数据归属 | 表前缀：`iam_*/chat_*/audit_*`（core）、`wb_*`（workbench）、`agent_*`（agent）；`audit_log` 只追加；样例数据仅开发/测试 |
 | AI 形态 | **单一通用 Agent**；场景能力是 Tool（不是独立 AI 服务/页面）；Harness 负责规划循环/Tool 调度/审批/超时/执行过程；OpenAI 兼容协议（`base_url/model/api_key` 服务端加密脱敏）；回答 SSE 流式，统一 REST+SSE（不用 WebSocket） |
-| P0 Tool | `analyze_event`、`summarize_conversation`、`draft_reply`（只读自动执行）；`create_question`、`create_task`（写入，用户本人弹窗确认后才执行）；模型不得直连数据库/越权 |
-| Agent 入口 | 现行 P0 为全局弹窗，双栏目标为同一个 Agent 常驻左栏。工作台详情带入 `@this`；消息页仅保留「AI 总结」入口；无独立 AI 页面；单条消息解读/近 N 天总结仅作同一摘要 Tool 可选参数 |
+| P0 Tool | `query_workbench`、`analyze_event`、`summarize_conversation`、`draft_reply`（只读）；`create_question`、`create_task`（写入，提案可编辑，仅本人确认后执行最终参数）；指定 Skill 仅限其白名单，模型不得直连数据库/越权 |
+| Agent 入口 | 业务首页左栏常驻同一个 Agent，右栏默认消息；无独立 AI 页、右侧 AI 按钮或自动带入。使用快捷提问和显式 `@` 事件/问题/会话/消息。每用户最多一个活跃 Run；单条与长会话共用摘要 Tool |
 | 权限 | 四角色（一线/运维/业务管理/系统管理员）；业务数据按会话成员关系服务端校验；管理员不读消息正文、不代发、不进入业务会话/工作台；无多租户/身份切换/模拟授权 |
 | 关键简化规则 | 回复问题即置为「已回复·待确认」（无正式答复开关）；后端消息发送幂等（BR-13）；不自动建会商群；模型配置无旧检索参数/全局 Prompt 页；Skill 提示词由各 Skill 模板维护；P0 问题状态只强制创建/指派/答复流转 |
-| 范围 | P0：登录/JWT、消息聊天、通讯录、工作台、Agent 弹窗与 Tool、系统管理（用户与权限/Skill/模型配置/审计日志）；P1：工作回顾、数据看板、Agent 个人记忆偏好与个人 Skill |
+| 范围 | P0：登录/JWT、消息聊天、通讯录、工作台、常驻 Agent 与 Tool、系统管理（用户与权限/Skill/模型配置/审计日志）；P1：工作回顾、数据看板、Agent 个人记忆偏好与个人 Skill |
 
 ## 6. 开发与协作规则（摘要，完整见约束文档）
 
@@ -126,7 +126,7 @@ D:\edge\design\
 - **工作流**：确认角色/模块与范围 → 读相关文档/契约 → 更新文档/契约（如需要）→ 实现 → 跑测试/契约/门禁 → 更新文档并报告。接口先改 `docs/openapi.yaml` 再实现；数据库只走 Flyway 迁移并同步 `docs/database-design.md`。
 - **Git/评审/GitHub MCP**：`main` 受保护，走分支 + PR；PR 关联 `FR/BR/UC`、写验证结果；普通和公共 PR 均无需人工批准，验收负责人核对 CI 与合并门禁；禁止提交密钥/构建产物/临时文件；静态稿按 §4 管理。GitHub MCP/模块分支 `dev/<module>`/PR/Issue/`[CR]` 变更请求/`[ITER n]` 迭代任务/验收合并职责按 `docs/github-mcp-workflow.md` 执行：功能模块只在自己的 `dev/<module>` 开发，不主动做越界变更，先提 `[CR]` Issue；验收/合并负责人负责 main、评审合并、创建迭代任务与评估变更请求。
 - **后端**：Controller 只做路由/校验/权限注解/DTO；业务规则与事务在 Service；严禁跨模块 Mapper/Entity；所有权限从服务端 `CurrentUser` 取；写操作记审计（不含正文/密钥/Prompt/私有推理）。
-- **Agent/Tool**：只能注册 5 个 P0 Tool；Tool 调用 core/workbench 公开服务并带当前用户上下文；写入 Tool 必须审批挂起/本人确认/二次校验/记审计；SSE 事件类型与 payload 遵守 `api-design.md`；不把模型私有推理写入 trace/日志；新增 Tool 先改文档并评审。
+- **Agent/Tool**：只能注册上述 6 个 P0 Tool；Tool 调用 core/workbench 公开服务并带当前用户上下文；写入 Tool 必须审批挂起/本人确认/二次校验/记审计；SSE 事件类型与 payload 遵守 `api-design.md`；不把模型私有推理写入 trace/日志；新增 Tool 先改文档并评审。
 - **前端**：REST 统一走 `src/api`，SSE 统一走 `src/sse`；权限只做展示；Markdown 经 DOMPurify；使用设计 token 与 `ui-design.md` 的状态/文案；禁止复制原型 HTML/CSS/JS；未批准依赖不得引入。
 - **测试**：改逻辑先补测试；后端 `mvn verify`（单测 + ArchUnit + Testcontainers 集成）、前端 `lint/typecheck/test:unit/build`、契约校验、Flyway 迁移验证、Playwright E2E；Agent 用 Stub LLM，CI 不依赖真实模型；真实模型仅手动联调。
 - **门禁与缺陷**：按 `docs/acceptance-gates.md` 的 G0～G5 与 S0～S3 执行；S0/S1 阻断合并/发布；安全/权限/审计/密钥/数据隔离/迁移安全不允许豁免。

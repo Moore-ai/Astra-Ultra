@@ -1,9 +1,9 @@
-# Astra 开发约束文档 v1.0（步骤 7）
+# Astra 开发约束文档 · Iter 3
 
 | 项目 | 内容 |
 |---|---|
-| 版本 | v1.0（开发前定稿基线；后续变更走修订评审） |
-| 日期 | 2026-12-27 |
+| 版本 | Iter 3（已确认的目标，交付进度见验收门禁） |
+| 日期 | 2027-01-01 |
 | 状态 | 生效（开发前约束） |
 | 依据 | `docs/requirements.md`、`docs/domain-model.md`、`docs/ui-design.md`、`docs/database-design.md`、`docs/technical-design.md`、`docs/openapi.yaml`、`docs/api-design.md` |
 | 配套 | `docs/acceptance-gates.md`（验收门禁与检查表） |
@@ -20,9 +20,9 @@
 | 数据库/缓存 | MySQL 8.0.16+（库 `astra`，表前缀归属模块）；Redis 7（幂等加速、限流、后续多实例 Pub/Sub）；Flyway 管理迁移 |
 | 前端 | Vue 3 + TypeScript + Vite + Pinia + Vue Router；Element Plus 按需；Axios；`@microsoft/fetch-event-source`；`markdown-it` + `DOMPurify` |
 | 实时/流式 | 统一 **REST 写入 + SSE 推送**（聊天通知 `/api/chat/stream`、Agent `/api/agent/runs/{runId}/stream`）；不引入 WebSocket |
-| Agent | 单一通用 Agent + 全局弹窗；自研轻量 Harness；P0 仅 5 个 Tool（3 只读 + 2 写入需本人审批）；OpenAI 兼容协议，`base_url/model/api_key` 服务端保存脱敏 |
+| Agent | 单一通用 Agent + 常驻左栏；自研轻量 Harness；P0 仅 6 个 Tool（4 只读 + 2 写入需本人审批）；OpenAI 兼容协议，`base_url/model/api_key` 服务端保存脱敏 |
 | 模块边界 | `app → agent/workbench/core`、`agent → workbench/core`、`workbench → core`、`core → common`；禁止反向/循环/跨模块 Mapper |
-| 范围 | 按 `requirements.md` §1.3：P0 包含登录/JWT、消息、通讯录、工作台、Agent 弹窗与 Tool、系统管理 4 项；P1 后置 |
+| 范围 | 按 `requirements.md` §1.3：P0 包含登录/JWT、消息、通讯录、工作台、左栏 Agent与 Tool、系统管理 4 项；P1 后置 |
 | 协议/模型 | 以 `docs/openapi.yaml` 为接口唯一契约；字段/路径/SSE 事件名不得私自偏离 |
 
 ---
@@ -112,7 +112,7 @@
 - **核心模块专属**：
   - `astra-core`：`CurrentUserProvider`/`ConversationQuery`/`MessageQuery`/`MessageCommand`/`UserDirectoryQuery`/`AuditService` 等公开接口稳定、文档化；`chat_message` 写入后的 SSE 事件在事务提交后发布；消息 code 生成规则在实现文档说明（≤32 字符，唯一）。
   - `astra-workbench`：可见性裁剪只能在服务端读模型完成（按当前用户可读消息集合过滤证据/摘要/来源）；查询不得向无权用户泄露摘要；虚构/演示逻辑禁止进入领域服务。
-  - `astra-agent`：Tool Handler 只能调用 core/workbench 公开接口；写入 Tool 参数在审批确认时使用持久化 arguments 并二次校验；Run 线程池、取消、超时、重连回放必须按技术方案 §4/§5 实现；SSE 事件类型与 payload 严格遵循 `api-design.md` §3.2。
+  - `astra-agent`：Tool Handler 只能调用 core/workbench 公开接口；写入 Tool 参数在审批确认时使用完整最终参数，保存 `approved_arguments` 并二次校验；Run 线程池、取消、超时、重连回放必须按技术方案 §4/§5 实现；SSE 事件类型与 payload 严格遵循 `api-design.md` §3.2。
 - **禁止**：在正式代码中读取 `prototype/` 文件、复制原型 JS 规则引擎、使用 `localStorage` 作为业务数据持久化、按前端传入 `asOf`/模拟状态做判断、单机模拟身份/角色切换。
 
 ---
@@ -156,7 +156,7 @@
 - **设计系统**：颜色/字号/间距/圆角/阴影必须使用 `src/styles/tokens.css` 中的 CSS Variables（由 `docs/design-tokens.json` 落地），禁止硬编码设计色值/尺寸（除布局一次性值需经设计确认）；Element Plus 仅作为基础控件并按 token 覆盖主题；业务组件优先按 `docs/ui-design.md` §5 实现；新增/修改 token 先更新 `design-tokens.json` 与 `ui-design.md`。
 - **页面与状态**：P0 页面必须实现 `ui-design.md` §4 的空/加载/错误/只读/无权限状态与文案；禁止出现“模拟/本地规则/时点/工单/演示”等原型词；所有 P0 页面需在 1440 基准与 ≥1024 适配；P1 页面仅占位，不提前实现大范围看板/回顾。
 - **安全渲染**：禁止未清洗 `v-html`；Agent Markdown 经 `DOMPurify` 白名单清洗后渲染；用户输入/消息内容按文本插值；外部链接安全属性；不在前端打印/存储 API Key。
-- **Agent/SSE 交互**：`@this` 以结构化 `contextRefs` 随 run 请求发送，同时展示 chip；执行过程时间线按事件渲染；写入 Tool 确认卡只在 `approval_required` 展示，确认/取消走 REST；运行中禁用输入/审批等待状态按 `ui-design.md` §4 AG-05/AG-06 实现；断线重连带 `afterSeq`；不展示私有推理。
+- **Agent/SSE 交互**：显式选择的对象 以结构化 `contextRefs` 随 run 请求发送，同时展示 chip；执行过程时间线按事件渲染；写入 Tool 确认卡只在 `approval_required` 展示，确认/取消走 REST；运行中禁用输入/审批等待状态按 `ui-design.md` §4 AG-05/AG-06 实现；断线重连带 `afterSeq`；不展示私有推理。
 - **禁止**：复制 `prototype/` HTML/CSS/JS；引入未批准依赖（Element Plus/Pinia/Axios/markdown-it/DOMPurify/fetch-event-source/测试库以外需先评审）；在前端写业务规则/权限判断/状态机；自行修改契约字段名。
 - **前端工具链**：M0 需补齐 ESLint（`eslint-plugin-vue`、`@typescript-eslint`）与脚本 `lint`；当前 `package.json` 的 `typecheck`/`build`/`test:unit` 必须持续通过；Playwright E2E 在 M0/M4 配置（见验收门禁）。
 
@@ -164,12 +164,12 @@
 
 ## 9. Agent / Tool / Harness 约束
 
-1. **单 Agent 原则**：只实现一个运行时与全局弹窗；禁止为工作台/消息/看板等场景新增独立 AI 服务、独立 Prompt 端点或独立助手页面；场景差异仅通过 `contextRefs` + Skill `prompt_template` + `allowedTools` 实现。
-2. **Tool 集合**：P0 仅允许 `analyze_event`、`summarize_conversation`、`draft_reply`（只读）、`create_question`、`create_task`（写入需审批）；新增 Tool 必须先更新 `domain-model.md`、`requirements.md`、OpenAPI/测试与评审，禁止运行时动态注册未评审 Tool。
-3. **白名单与 schema**：模型返回的 tool 必须同时满足「在 Skill.allowedTools 内」+「已注册 Tool」+「参数符合 JSON Schema」；校验失败写入 ToolCall/错误 trace 并回传模型，不执行、不抛 500；`allowedTools` 子集校验在 Skill 保存时进行。
+1. **单 Agent 原则**：只实现一个运行时与常驻左栏；禁止为工作台/消息/看板等场景新增独立 AI 服务、独立 Prompt 端点或独立助手页面；场景差异仅通过 `contextRefs` + Skill `prompt_template` + `allowedTools` 实现。
+2. **Tool 集合**：P0 仅允许 `query_workbench`、 `analyze_event`、`summarize_conversation`、`draft_reply`（只读）、`create_question`、`create_task`（写入需审批）；新增 Tool 必须先更新 `domain-model.md`、`requirements.md`、OpenAPI/测试与评审，禁止运行时动态注册未评审 Tool。
+3. **白名单与 schema**：模型返回的 tool 必须同时满足「在有效白名单内（无 Skill 为六工具，指定时仅取启用 Skill.allowedTools）」+「已注册 Tool」+「参数符合只读或提案 JSON Schema」；校验失败写入 ToolCall/错误 trace 并回传模型，不执行、不抛 500；`allowedTools` 子集校验在 Skill 保存时进行。
 4. **权限与上下文**：Tool Handler 强制接收服务端 `CurrentUser` 并从数据库/服务校验可见性；禁止信任模型生成的 userId/role/actorId；`analyze_event`/`summarize_conversation` 等只返回当前用户可见数据；`draft_reply` 不发送；模型无数据库/网络/文件访问能力。
-5. **写入审批**：任何写入 Tool 必须走挂起 → `approval_required` SSE → 用户本人弹窗确认/取消 → 执行/拒绝；确认时使用持久化 `agent_tool_call.arguments` 并重新校验权限/业务规则/schema；审批 TTL（默认 10 分钟，可由配置调整）和取消必须不产生业务写入；执行结果/取消/失败全部审计并推送 `approval_decided`/`tool_result`/`error`。
-6. **Harness 可靠性**：同一会话同时仅一个活跃 Run；最大步数默认 8、累计执行预算默认 120s（审批等待独立计时）；由有界线程池执行；取消/超时/断线不能留下 RUNNING 僵尸 Run；SSE 先落库 `agent_trace_event` 再推送；重连带 `afterSeq` 可完整重放；不把私有推理/敏感 Prompt 写入 trace。
+5. **写入审批**：`approval_required` 挂起，提案可缺必填值，仅本人可补齐、修改并确认。事务校验并保存最终参数和决定，执行时重新校验并仅执行批准版本。审批 TTL 10 分钟，修改不续期。取消或过期不写入；决策和结果脱敏审计，SSE 推送 `approval_decided`/`tool_result`/`error`。
+6. **Harness 可靠性**：同一用户跨会话同时仅一个活跃 Run；最大步数默认 16、普通/长摘要累计预算 120/900s（审批等待独立计时）；由有界线程池执行；取消/超时/断线不能留下 RUNNING 僵尸 Run；SSE 先落库 `agent_trace_event` 再推送；重连带 `afterSeq` 可完整重放；不把私有推理/敏感 Prompt 写入 trace。
 7. **模型配置**：`agent_model_config` 单例；`api_key_encrypted` 使用 env 主密钥 AES-256-GCM 加密解密；接口只返回 `apiKeyMasked`/`hasApiKey`；连通性测试真实调用、不记录 Key；不做旧检索参数（topK/权重等）、不做全局系统 Prompt 配置页；基础 system prompt 为应用常量，场景提示词在 Skill 模板。
 8. **测试约束**：Agent 相关 PR 必须包含 Stub `LlmClient` 测试（正常文本/工具调用/审批确认/审批拒绝/超时/取消/非法工具/越权/重连回放）；CI 禁止依赖真实 LLM；真实模型仅手动联调（`.env` 配置，不入库）。
 
