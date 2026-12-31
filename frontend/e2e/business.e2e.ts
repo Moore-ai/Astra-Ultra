@@ -349,6 +349,97 @@ async function capture(page: Page, label: string) {
   })
 }
 
+for (const width of [1440, 1600, 1024]) {
+  test(`composer geometry, keyboard and long member columns at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.addInitScript(token => sessionStorage.setItem('astra.session.token', token), syntheticToken)
+    const api = await installBusinessApi(page)
+    const members = [...groupDetail.members, ...Array.from({ length: 10 }, (_, i) => ({
+      ...colleagueSummary, id: 100 + i, account: 'T' + i,
+      name: i ? '张伟' + i : '超长成员姓名测试超过显示范围',
+      position: i ? '工程师' : '跨区域网络运行监控与应急保障值班工程师',
+    }))]
+    await page.route('**/api/conversations/4', route => route.fulfill({ json: ok({ ...groupDetail, members }) }))
+    const items = Array.from({ length: 20 }, (_, i) => makeMessage(i + 1, colleagueSummary, '值班安排 ' + i))
+    await page.route('**/api/conversations/4/messages**', route => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ items, hasMore: false, nextBeforeId: 1, nextAfterId: 20 }) })
+      : route.fallback())
+    await page.goto('/messages?cid=4')
+    const editor = page.getByRole('textbox', { name: '消息内容' })
+    const last = page.locator('#message-20')
+    const gap = () => last.evaluate(row => {
+      const composer = document.querySelector('.message-composer')!
+      return Math.round(composer.getBoundingClientRect().top - row.getBoundingClientRect().bottom)
+    })
+    await expect.poll(gap).toBe(10)
+    await expect(page.locator('.composer-row button')).toHaveText(['发送'])
+    await expect(editor).toHaveCSS('resize', 'none')
+    const actions = page.locator('.room header button')
+    await expect(actions).toHaveCount(2)
+    for (const [index, name] of ['AI 总结', '会话信息'].entries()) {
+      const button = actions.nth(index)
+      await expect(button).toHaveAccessibleName(name)
+      await expect(button).toHaveAttribute('title', name)
+      await expect(button).toHaveText('')
+      await button.focus()
+      await expect(button).toHaveCSS('outline-style', 'solid')
+      expect(await button.evaluate(el => getComputedStyle(el, '::after').content)).toContain(name)
+    }
+    await actions.last().press('Enter')
+    await expect(page.getByRole('dialog', { name: '会话成员与事项' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(actions.last()).toBeFocused()
+    await editor.fill('@')
+    const menu = page.getByRole('listbox', { name: '会话成员' })
+    await expect(menu.getByRole('option')).toHaveCount(11)
+    const geometry = await menu.evaluate(list => {
+      const bounds = list.getBoundingClientRect()
+      const input = list.parentElement!.querySelector('textarea')!.getBoundingClientRect()
+      const columns = ['.member-avatar', '.member-name', 'small'].map(selector =>
+        new Set([...list.querySelectorAll(selector)].map(el => el.getBoundingClientRect().left)).size)
+      const long = [...list.children[1].querySelectorAll('.member-name, small')]
+      return {
+        offset: Math.abs(bounds.left - input.left), gap: input.top - bounds.bottom,
+        width: bounds.width, height: bounds.height, columns,
+        overflow: list.scrollWidth > list.clientWidth, scrollable: list.scrollHeight > list.clientHeight,
+        truncated: long.map(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'),
+      }
+    })
+    expect(geometry).toEqual({
+      offset: 0, gap: 8, width: 240, height: 260, columns: [1, 1, 1],
+      overflow: false, scrollable: true, truncated: [true, true],
+    })
+    await capture(page, 'columns')
+    await editor.press('ArrowUp')
+    await expect(menu.getByRole('option').last()).toBeInViewport()
+    await editor.press('ArrowDown')
+    await editor.press('Tab')
+    await expect(editor).toHaveValue('@周明 ')
+    await editor.fill('@无人匹配')
+    await expect(menu).toHaveText('没有匹配的成员')
+    await editor.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await editor.fill('@周')
+    await menu.getByRole('option').click()
+    await expect(editor).toHaveValue('@周明 ')
+    await last.hover()
+    await last.getByRole('button', { name: '引用' }).click()
+    await expect(page.locator('.quote-bar')).toBeInViewport()
+    await expect.poll(gap).toBe(10)
+    await editor.fill('@周明 ' + '多行输入\n'.repeat(12))
+    await expect(editor).toHaveCSS('height', '140px')
+    await expect.poll(gap).toBe(10)
+    await editor.press('Control+Enter')
+    await expect(page.locator('.composer-error button')).toBeInViewport()
+    await expect(page.locator('.quote-bar')).toBeInViewport()
+    await expect.poll(gap).toBe(10)
+    await capture(page, 'quote-error')
+    await page.getByRole('log').evaluate(box => { box.scrollTop = 0 })
+    await expect(page.locator('#message-1')).toBeInViewport()
+    expect(api.unexpected).toEqual([])
+  })
+}
+
 for (const width of [1440, 1024]) {
   test(`formal chat SSE triggers incremental REST recovery before reconnect at ${width}px`, async ({
     page,
@@ -504,7 +595,10 @@ for (const width of [1440, 1024]) {
     await page.goto('/messages?cid=4')
     await expect(page.getByText('大家好，今晚的保障安排已经确认了吗？', { exact: true })).toBeVisible()
 
-    await page.getByRole('button', { name: 'AI 总结' }).click()
+    await expect.poll(() => page.locator('#message-3').evaluate(row => Math.round(
+      document.querySelector('.message-composer')!.getBoundingClientRect().top - row.getBoundingClientRect().bottom,
+    ))).toBe(10)
+    await page.getByRole('button', { name: 'AI 总结' }).press('Enter')
     const assistant = page.getByRole('dialog', { name: 'AI 助手' })
     await expect(assistant.getByRole('textbox')).toHaveValue('总结当前会话的要点、进展与待办')
     await expect(assistant.getByRole('button', { name: /移除会话/ })).toContainText(groupSummary.name)

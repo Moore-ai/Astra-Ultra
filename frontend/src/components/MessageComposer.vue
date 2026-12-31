@@ -139,15 +139,6 @@ function onInput(event: Event) {
   updateMentionMenu()
 }
 
-function openMentionMenu() {
-  const cursor = textarea.value?.selectionStart ?? content.value.length
-  mentionStart.value = cursor
-  mentionQuery.value = ''
-  activeMentionIndex.value = 0
-  showMentionMenu.value = true
-  nextTick(() => textarea.value?.focus())
-}
-
 function chooseMention(member: Schemas['UserSummary']) {
   const cursor = textarea.value?.selectionStart ?? content.value.length
   const start = mentionStart.value ?? cursor
@@ -319,7 +310,7 @@ defineExpose({ focus: () => textarea.value?.focus(), sending })
 </script>
 
 <template>
-  <section class="message-composer" :aria-busy="sending">
+  <section class="message-composer" :class="{ embedded }" :aria-busy="sending">
     <div v-if="quote" class="quote-bar">
       <span>回复 {{ quote.senderName }}：{{ quote.content.slice(0, 40) }}</span>
       <button type="button" aria-label="取消引用" title="取消引用" :disabled="sending" @click="removeQuote">
@@ -365,39 +356,26 @@ defineExpose({ focus: () => textarea.value?.focus(), sending })
             tabindex="-1"
             type="button"
             role="option"
+            :title="member.name + ' · ' + member.position"
             :aria-selected="index === activeMentionIndex"
             @mousedown.prevent
             @click="chooseMention(member)"
           >
-            <span class="member-avatar">{{ member.name.slice(0, 1) }}</span>
-            <span
-              >{{ member.name }}<small> · {{ member.position }}</small></span
-            >
+            <span class="member-avatar" aria-hidden="true">{{ member.name.slice(0, 1) }}</span>
+            <span class="member-name">{{ member.name }}</span>
+            <small>{{ member.position }}</small>
           </button>
           <p v-if="!candidates.length">没有匹配的成员</p>
         </div>
       </div>
-      <div class="composer-actions">
-        <button
-          v-if="canMention"
-          type="button"
-          class="mention-button"
-          aria-label="提及成员"
-          title="提及成员"
-          :disabled="sending"
-          @click="openMentionMenu"
-        >
-          @
-        </button>
-        <button
-          type="button"
-          class="primary send-button"
-          :disabled="sending || (embedded && !content.trim())"
-          @click="submit"
-        >
-          {{ sending ? '发送中…' : '发送' }}
-        </button>
-      </div>
+      <button
+        type="button"
+        class="primary send-button"
+        :disabled="sending || (embedded && !content.trim())"
+        @click="submit"
+      >
+        {{ sending ? '发送中…' : '发送' }}
+      </button>
     </div>
   </section>
 </template>
@@ -405,9 +383,13 @@ defineExpose({ focus: () => textarea.value?.focus(), sending })
 <style scoped>
 .message-composer {
   position: relative;
+  flex: none;
   padding: var(--space-10) var(--space-18);
   border-top: 1px solid var(--color-border-default);
   background: var(--color-bg-canvas);
+}
+.message-composer:not(.embedded) {
+  padding-top: var(--space-20);
 }
 .quote-bar,
 .composer-error {
@@ -470,7 +452,9 @@ textarea {
   width: 100%;
   min-height: var(--size-textarea-min-height);
   max-height: 140px;
-  resize: vertical;
+  resize: none;
+  field-sizing: content;
+  overflow-y: auto;
   padding: var(--space-8) var(--space-10);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-semantic-input);
@@ -478,6 +462,12 @@ textarea {
   color: var(--color-text-primary);
   font: inherit;
   line-height: var(--font-line-height-normal);
+}
+.message-composer:not(.embedded) textarea {
+  min-height: max(var(--size-textarea-min-height), calc(2lh + 2 * var(--space-8) + 2px));
+}
+.embedded textarea {
+  min-height: calc(3lh + 2 * var(--space-8) + 2px);
 }
 textarea:focus {
   border-color: var(--color-border-focus);
@@ -487,25 +477,8 @@ textarea:focus {
 textarea::placeholder {
   color: var(--color-text-placeholder);
 }
-.composer-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  flex: none;
-}
-.mention-button {
-  width: var(--size-icon-button-touch);
-  height: var(--size-icon-button-touch);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  color: var(--color-brand-primary);
-  font-size: var(--font-size-18);
-  font-weight: var(--font-weight-semibold);
-}
-.mention-button:not(:disabled):hover {
-  background: var(--color-brand-primary-soft);
-}
 .send-button {
+  flex: none;
   min-height: var(--size-button-lg);
   padding-inline: var(--space-16);
   white-space: nowrap;
@@ -513,7 +486,7 @@ textarea::placeholder {
 .mention-menu {
   position: absolute;
   z-index: var(--z-index-dropdown);
-  right: 0;
+  left: 0;
   bottom: calc(100% + var(--space-8));
   width: 240px;
   max-height: 260px;
@@ -527,6 +500,7 @@ textarea::placeholder {
 .mention-menu button {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   width: 100%;
   gap: var(--space-8);
   padding: var(--space-8);
@@ -537,6 +511,16 @@ textarea::placeholder {
 .mention-menu button:hover,
 .mention-menu button[aria-selected='true'] {
   background: var(--color-bg-selected-soft);
+}
+.member-name,
+.mention-menu small {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.member-name {
+  flex: 0 0 6em;
 }
 .mention-menu small {
   color: var(--color-text-tertiary);
@@ -569,9 +553,6 @@ textarea::placeholder {
 @media (max-width: 520px) {
   .message-composer {
     padding-inline: var(--space-10);
-  }
-  .composer-actions {
-    gap: var(--space-4);
   }
   .send-button {
     padding-inline: var(--space-10);

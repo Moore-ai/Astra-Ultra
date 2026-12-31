@@ -185,10 +185,19 @@ it('loads an off-page direct link by numeric ID and shows the member list even i
   sessionStorage.setItem(sessionKey, login.token)
   await open('/messages?cid=4')
   expect(view.text()).toContain('已载入消息记录')
+  const actions = view.findAll('.room header button')
+  expect(actions.map(button => button.attributes('aria-label'))).toEqual(['AI 总结', '会话信息'])
+  for (const action of actions) {
+    expect(action.attributes('title')).toBe(action.attributes('aria-label'))
+    expect(action.text()).toBe('')
+    expect(action.find('svg[aria-hidden=true]').exists()).toBe(true)
+  }
   await view.get('[aria-label="会话信息"]').trigger('click')
+  expect(actions[1].attributes('aria-expanded')).toBe('true')
   expect(view.get('[role=dialog]').text()).toContain(user.name)
   await view.get('[role=dialog]').trigger('keydown', { key: 'Escape' })
   expect(view.find('[role=dialog]').exists()).toBe(false)
+  expect(document.activeElement).toBe(actions[1].element)
 })
 
 it('keeps members after related questions fail, then links to visible parents and standalone questions', async () => {

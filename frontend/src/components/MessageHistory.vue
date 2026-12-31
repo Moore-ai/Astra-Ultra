@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, toRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } from 'vue'
 import dayjs from 'dayjs'
 import type { components } from '../api/generated'
 import { useAuth } from '../stores/auth'
@@ -109,6 +109,20 @@ function scrollToBottom() {
   if (element) element.scrollTop = element.scrollHeight
 }
 
+// Keep the last message in view as the composer grows, without moving
+// readers who have scrolled back to older messages.
+let resizeObserver: ResizeObserver | undefined
+onMounted(() => {
+  const list = scrollBox.value
+  if (!list || props.embedded || typeof ResizeObserver === 'undefined') return
+  let height = list.clientHeight
+  resizeObserver = new ResizeObserver(() => {
+    if (list.clientHeight < height && list.scrollHeight - list.scrollTop - height <= 1) scrollToBottom()
+    height = list.clientHeight
+  })
+  resizeObserver.observe(list)
+})
+
 function append(message: Message, reveal = false) {
   const element = scrollBox.value
   const wasNearBottom = !element || element.scrollHeight - element.scrollTop - element.clientHeight < 96
@@ -154,6 +168,7 @@ watch(
   { immediate: true, flush: 'post' },
 )
 onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
   locateSequence += 1
   if (highlightTimer !== undefined) clearTimeout(highlightTimer)
 })
@@ -282,6 +297,13 @@ defineExpose({
   padding: var(--space-14) var(--space-20);
   background: var(--color-bg-canvas);
   overscroll-behavior: contain;
+}
+.message-history:not(.embedded) .message-list {
+  align-content: safe end;
+  padding-bottom: var(--space-10);
+}
+.message-history:not(.embedded) .message-row:last-child {
+  margin-bottom: 0;
 }
 .day-divider {
   text-align: center;
