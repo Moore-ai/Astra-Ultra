@@ -181,14 +181,89 @@ it('keeps the original route during a temporary profile failure and retries', as
   expect(view.text()).toContain('还没有可访问的会话')
 })
 
-it('loads an off-page direct link by numeric ID and shows the member list even if the list is empty', async () => {
+it('uses safe labels for legacy direct rows without looking up members or using the last sender', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  const direct = { ...item, type: 'DIRECT', memberCount: 2 } as const
+  vi.mocked(api.conversations).mockResolvedValue({
+    ...empty, total: 3, items: [
+      item,
+      { ...direct, id: 5, code: 'C005', name: '  李敏  ' },
+      { ...direct, id: 6, code: 'C006', name: '   ', lastMessage: {
+        id: 1, code: 'M1', senderId: user.id, senderName: user.name,
+        sentAt: '2026-12-30T09:00:00+08:00', contentPreview: '收到',
+      } },
+    ],
+  })
+  const requests = vi.spyOn(apiClient, 'request')
+  try {
+    await open('/messages?cid=4')
+    expect(view.findAll('.rows strong').map(row => row.text())).toEqual([item.name, '李敏', '单聊'])
+    expect(view.get('.rows').text()).not.toContain('C006')
+    expect(requests.mock.calls.map(([config]) => typeof config === 'string' ? config : config.url))
+      .toEqual(['/conversations/4'])
+  } finally {
+    requests.mockRestore()
+  }
+})
+
+it('never adopts a stored direct name while the list is pending or the room is off-page', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  const room = { ...detail, type: 'DIRECT', name: '旧存储名', members: [user, { ...user, id: 9, name: '周明' }] }
+  apiClient.defaults.adapter = async config => ({
+    status: 200, statusText: 'OK', headers: {}, config,
+    data: { code: 'OK', requestId: 'test', message: '', data: room },
+  })
+  let finish!: (page: typeof empty) => void
+  vi.mocked(api.conversations).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await open('/messages?cid=4')
+  expect(view.get('.room header h2').text()).toBe('单聊')
+  finish(empty)
+  await flushPromises()
+  expect(view.get('.room header h2').text()).toBe('单聊')
+  expect(view.text()).toContain('已载入消息记录')
+})
+
+it('uses the latest direct summary even when a silent refresh clears a visible name', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  const direct = { ...item, type: 'DIRECT', name: '李敏', memberCount: 2 } as const
+  const room = { ...detail, type: 'DIRECT', name: '', members: [user, { ...user, id: 9, name: '李敏' }] }
+  apiClient.defaults.adapter = async config => ({
+    status: 200, statusText: 'OK', headers: {}, config,
+    data: { code: 'OK', requestId: 'test', message: '', data: room },
+  })
+  vi.mocked(api.conversations).mockResolvedValue({ ...empty, total: 1, items: [direct] })
+  await open('/messages?cid=4')
+  expect(view.get('.room header h2').text()).toBe('李敏')
+  vi.mocked(api.conversations).mockResolvedValue({ ...empty, total: 1, items: [{ ...direct, name: '' }] })
+  vi.useFakeTimers()
+  try {
+    view.getComponent({ name: 'ConversationRoom' }).vm.$emit('updated')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(view.get('.rows strong').text()).toBe('单聊')
+    expect(view.get('.room header h2').text()).toBe('单聊')
+    expect(view.get('.room header .avatar').text()).toBe('单')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('loads an off-page group link by numeric ID and shows the member list even if the list is empty', async () => {
   sessionStorage.setItem(sessionKey, login.token)
   await open('/messages?cid=4')
   expect(view.text()).toContain('已载入消息记录')
+  const actions = view.findAll('.room header button')
+  expect(actions.map(button => button.attributes('aria-label'))).toEqual(['AI 总结', '会话信息'])
+  for (const action of actions) {
+    expect(action.attributes('title')).toBe(action.attributes('aria-label'))
+    expect(action.text()).toBe('')
+    expect(action.find('svg[aria-hidden=true]').exists()).toBe(true)
+  }
   await view.get('[aria-label="会话信息"]').trigger('click')
+  expect(actions[1].attributes('aria-expanded')).toBe('true')
   expect(view.get('[role=dialog]').text()).toContain(user.name)
   await view.get('[role=dialog]').trigger('keydown', { key: 'Escape' })
   expect(view.find('[role=dialog]').exists()).toBe(false)
+  expect(document.activeElement).toBe(actions[1].element)
 })
 
 it('keeps members after related questions fail, then links to visible parents and standalone questions', async () => {

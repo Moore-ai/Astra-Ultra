@@ -119,6 +119,7 @@ const toolFailures = new Set([
   '缺少 conversationId', '缺少必填参数 eventId', '创建问题单失败', '创建任务失败',
 ])
 const runFailures = new Set([
+  '工具重复失败，已停止执行',
   '超过最大执行步数', '运行超时', '模型服务响应超时', '模型调用被中断',
   'Agent 繁忙，请稍后重试', 'Skill 不存在或已停用',
 ])
