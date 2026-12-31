@@ -181,6 +181,31 @@ it('keeps the original route during a temporary profile failure and retries', as
   expect(view.text()).toContain('还没有可访问的会话')
 })
 
+it('uses safe labels for legacy direct rows without looking up members or using the last sender', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  const direct = { ...item, type: 'DIRECT', memberCount: 2 } as const
+  vi.mocked(api.conversations).mockResolvedValue({
+    ...empty, total: 3, items: [
+      item,
+      { ...direct, id: 5, code: 'C005', name: '  李敏  ' },
+      { ...direct, id: 6, code: 'C006', name: '   ', lastMessage: {
+        id: 1, code: 'M1', senderId: user.id, senderName: user.name,
+        sentAt: '2026-12-30T09:00:00+08:00', contentPreview: '收到',
+      } },
+    ],
+  })
+  const requests = vi.spyOn(apiClient, 'request')
+  try {
+    await open('/messages?cid=4')
+    expect(view.findAll('.rows strong').map(row => row.text())).toEqual([item.name, '李敏', '单聊'])
+    expect(view.get('.rows').text()).not.toContain('C006')
+    expect(requests.mock.calls.map(([config]) => typeof config === 'string' ? config : config.url))
+      .toEqual(['/conversations/4'])
+  } finally {
+    requests.mockRestore()
+  }
+})
+
 it('loads an off-page direct link by numeric ID and shows the member list even if the list is empty', async () => {
   sessionStorage.setItem(sessionKey, login.token)
   await open('/messages?cid=4')

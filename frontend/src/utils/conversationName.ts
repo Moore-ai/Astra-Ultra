@@ -3,8 +3,8 @@ import type { components } from '../api/generated'
 type Schemas = components['schemas']
 type Conversation = Schemas['ConversationSummary'] | Schemas['ConversationDetail']
 
-// Core creates direct rooms with an empty name. A summary has no member
-// identities, and the last sender might be the signed-in user.
+// Legacy direct summaries can be unnamed. Neither the conversation code
+// nor the last sender identifies the other participant.
 export function conversationName(room: Conversation, viewerId?: number): string {
   const name = room.name.trim()
   if (name) return name
@@ -13,6 +13,6 @@ export function conversationName(room: Conversation, viewerId?: number): string 
     const peer = peers.length === 1 ? peers[0] : undefined
     if (peer?.name.trim()) return peer.name.trim()
   }
-  const code = room.code.trim() || '#' + room.id
-  return (room.type === 'DIRECT' ? '单聊 · ' : '群聊 · ') + code
+  if (room.type === 'DIRECT') return '单聊'
+  return '群聊 · ' + (room.code.trim() || '#' + room.id)
 }

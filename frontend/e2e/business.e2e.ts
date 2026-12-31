@@ -350,6 +350,79 @@ async function capture(page: Page, label: string) {
 }
 
 for (const width of [1440, 1600, 1024]) {
+  test(`named summaries survive selection, reload, search and paging at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.addInitScript(token => sessionStorage.setItem('astra.session.token', token), syntheticToken)
+    const api = await installBusinessApi(page)
+    const details: string[] = []
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (/^\/api\/conversations\/\d+$/.test(path)) details.push(path)
+    })
+    const rows = [
+      groupSummary,
+      { ...directSummary, hasMention: true },
+      ...Array.from({ length: 17 }, (_, i) => ({
+        ...directSummary, id: i + 10, code: 'C0' + (i + 10), name: '成员' + i,
+      })),
+      { ...directSummary, id: 27, code: 'C027', name: '' },
+      { ...directSummary, id: 28, code: 'C028', name: '李敏' },
+    ]
+    await page.route('**/api/conversations?**', route => {
+      const query = new URL(route.request().url()).searchParams
+      const current = Number(query.get('page') || 1)
+      const size = Number(query.get('pageSize') || 20)
+      const filter = query.get('filter')
+      const matches = rows.filter(row => row.name.includes(query.get('q') ?? '') &&
+        (filter !== 'dm' || row.type === 'DIRECT') && (filter !== 'group' || row.type === 'GROUP') &&
+        (filter !== 'at' || row.hasMention))
+      return route.fulfill({ json: ok({
+        page: current, pageSize: size, total: matches.length,
+        items: matches.slice((current - 1) * size, current * size),
+      }) })
+    })
+    await page.route('**/api/conversations/28', route => route.fulfill({
+      json: ok({ ...directDetail, id: 28, code: 'C028', name: '李敏', members: [
+        currentSummary, { ...colleagueSummary, id: 28, name: '李敏' },
+      ] }),
+    }))
+    await page.route('**/api/conversations/28/messages**', route => route.fulfill({
+      json: ok({ items: [], hasMore: false, nextBeforeId: null, nextAfterId: null }),
+    }))
+    const titles = page.locator('.rows strong')
+    const selected = page.locator('.rows [aria-pressed=true] strong')
+    const header = page.locator('.room header h2')
+    const checkTitle = async (name: string) => {
+      await expect(selected).toHaveText(name)
+      await expect(header).toHaveText(name)
+      await expect(page.locator('.rows')).not.toContainText('单聊 ·')
+    }
+    await page.goto('/messages')
+    await checkTitle(groupSummary.name)
+    await expect(titles.nth(1)).toHaveText('周明')
+    await expect(titles.last()).toHaveText('单聊')
+    expect(details).toEqual(['/api/conversations/4'])
+    await titles.nth(1).click()
+    await checkTitle('周明')
+    await page.reload()
+    await checkTitle('周明')
+    await page.getByRole('button', { name: '下一页' }).click()
+    await checkTitle('李敏')
+    await capture(page, 'direct-page')
+    await page.getByRole('searchbox', { name: '搜索会话' }).fill('周明')
+    await expect(titles).toHaveText(['周明'])
+    await checkTitle('周明')
+    await page.getByRole('searchbox').fill('')
+    await expect(titles).toHaveCount(20)
+    await page.locator('.filters button').filter({ hasText: '单聊' }).click()
+    await checkTitle('周明')
+    await page.locator('.filters button').filter({ hasText: '@我' }).click()
+    await expect(titles).toHaveText([groupSummary.name, '周明'])
+    await checkTitle(groupSummary.name)
+    expect(new Set(details)).toEqual(new Set(['/api/conversations/4', '/api/conversations/5', '/api/conversations/28']))
+    expect(api.unexpected).toEqual([])
+  })
+
   test(`composer geometry, keyboard and long member columns at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.addInitScript(token => sessionStorage.setItem('astra.session.token', token), syntheticToken)
