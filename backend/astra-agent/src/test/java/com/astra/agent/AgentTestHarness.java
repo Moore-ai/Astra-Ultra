@@ -310,7 +310,7 @@ public final class AgentTestHarness {
       names.put(id, name);
     }
 
-    private void putMessage(long id, long conversationId, long senderId, String content,
+    void putMessage(long id, long conversationId, long senderId, String content,
                             OffsetDateTime sentAt) {
       messages.put(id, new Message(id, "M-" + id, conversationId, senderId, names.get(senderId),
           content, sentAt, null, Set.of()));
