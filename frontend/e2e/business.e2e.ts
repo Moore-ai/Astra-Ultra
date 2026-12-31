@@ -103,8 +103,6 @@ const directSummary = {
   hasMention: false,
 } satisfies S['ConversationSummary']
 
-const conversationRows: S['ConversationSummary'][] = [groupSummary, directSummary]
-
 const groupDetail = {
   id: groupSummary.id,
   code: groupSummary.code,
@@ -168,7 +166,8 @@ function paged<T>(items: T[], pageSize: number) {
   return { items, page: 1, pageSize, total: items.length }
 }
 
-async function installBusinessApi(page: Page) {
+async function installBusinessApi(page: Page, direct: S['ConversationSummary'] = directSummary) {
+  const conversationRows = [groupSummary, direct]
   const messages: Record<number, S['Message'][]> = {
     4: [
       {
@@ -742,5 +741,69 @@ for (const width of [1440, 1024]) {
     expect(api.relatedRequests()).toBe(2)
     expect(api.unexpected).toEqual([])
     expect(pageErrors).toEqual([])
+  })
+}
+
+const directCases = [
+  { label: 'disabled', name: '', stored: '', members: [currentSummary, { ...colleagueSummary, status: 'DISABLED' }] },
+  { label: 'admin', name: '', stored: '', members: [currentSummary, { ...colleagueSummary, role: 'ADMIN' }] },
+  { label: 'missing-peer', name: '', stored: '旧存储名', members: [currentSummary] },
+  { label: 'multiple-peers', name: '', stored: '旧存储名', members: [
+    currentSummary, colleagueSummary, { ...colleagueSummary, id: 3, account: 'U003', name: '张伟' },
+  ] },
+  { label: 'missing-name', name: '', stored: '旧存储名', members: [currentSummary, { ...colleagueSummary, name: '' }] },
+  { label: 'normal', name: colleagueSummary.name, stored: '旧存储名', members: [currentSummary, colleagueSummary] },
+  { label: 'empty-reverse', name: currentSummary.name, stored: '', members: [currentSummary, colleagueSummary] },
+] satisfies { label: string; name: string; stored: string; members: S['UserSummary'][] }[]
+
+for (const { label, name, stored, members } of directCases) {
+  test(`direct title follows the summary before selection, after selection and reload: ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(token => sessionStorage.setItem('astra.session.token', token), syntheticToken)
+    const reverse = label === 'empty-reverse'
+    const items = reverse ? [] : [makeMessage(1, currentSummary, '会话中保留的历史消息', directSummary.id)]
+    const summary = {
+      ...directSummary, name, memberCount: members.length,
+      lastMessage: reverse ? null : {
+        id: 1, code: 'M0001', senderId: currentSummary.id, senderName: currentSummary.name,
+        contentPreview: items[0].content, sentAt: items[0].sentAt,
+      },
+    } satisfies S['ConversationSummary']
+    const api = await installBusinessApi(page, summary)
+    if (reverse) await page.route('**/api/auth/me', route => route.fulfill({ json: ok(colleagueProfile) }))
+    let detailReads = 0
+    await page.route('**/api/conversations/5', route => {
+      detailReads++
+      return route.fulfill({ json: ok({
+        ...directDetail, name: stored, members, visibleMessageCount: items.length,
+      } satisfies S['ConversationDetail']) })
+    })
+    await page.route('**/api/conversations/5/messages**', route => route.fulfill({ json: ok({
+      items, hasMore: false, nextBeforeId: items[0]?.id ?? null, nextAfterId: items[0]?.id ?? null,
+    } satisfies S['MessagePage']) }))
+    const expected = name || '单聊'
+    const row = page.locator('.rows button').nth(1)
+    const title = page.locator('.room header h2')
+    await page.goto('/messages?cid=4')
+    await expect(title).toHaveText(groupSummary.name)
+    await expect(row.locator('strong')).toHaveText(expected)
+    expect(detailReads).toBe(0)
+    await row.click()
+    for (const phase of ['selected', 'reload']) {
+      if (phase === 'reload') await page.reload()
+      await expect(row).toHaveAttribute('aria-pressed', 'true')
+      const log = page.getByRole('log')
+      await expect(log).toContainText(reverse ? '还没有消息' : items[0].content)
+      await expect(row.locator('strong')).toHaveText(expected)
+      await expect(title).toHaveText(expected)
+      await expect(title).toHaveAttribute('title', expected)
+      await expect(page.locator('.room header small')).toHaveCount(name ? 1 : 0)
+      await expect(page.locator('.room header .avatar')).toHaveText(expected.slice(0, 1))
+      await capture(page, `direct-${label}-${phase}`)
+    }
+    expect(detailReads).toBe(2)
+    await page.getByRole('button', { name: 'AI 总结' }).click()
+    await expect(page.getByRole('button', { name: /移除会话/ })).toContainText(`会话 · ${expected}（单聊）`)
+    expect(api.unexpected).toEqual([])
   })
 }

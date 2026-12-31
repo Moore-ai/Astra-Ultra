@@ -45,20 +45,7 @@ const result = ref<ConversationPage>()
 const failure = ref('')
 const busy = ref(false)
 const selectedId = ref<number>()
-const selectedName = ref('')
-watch(
-  selectedId,
-  () => {
-    selectedName.value = ''
-  },
-  { flush: 'sync' },
-)
-function updateName(id: number, name: string) {
-  if (id === selectedId.value) selectedName.value = name
-}
-function rowTitle(row: components['schemas']['ConversationSummary']) {
-  return row.id === selectedId.value && selectedName.value ? selectedName.value : conversationName(row)
-}
+const selectedSummary = computed(() => result.value?.items.find(row => row.id === selectedId.value))
 function select() {
   if (failure.value) return
   const cid = route.query.cid
@@ -249,11 +236,11 @@ function timeLabel(value: string) {
           @click="router.replace({ path: '/messages', query: { ...pageQuery, cid: entry.id } })"
         >
           <span class="picture" :class="{ direct: entry.type === 'DIRECT' }">{{
-            rowTitle(entry).slice(0, 1)
+            conversationName(entry).slice(0, 1)
           }}</span>
           <span class="summary">
             <span>
-              <strong :title="rowTitle(entry)">{{ rowTitle(entry) }}</strong>
+              <strong :title="conversationName(entry)">{{ conversationName(entry) }}</strong>
               <time v-if="entry.lastMessage" :datetime="entry.lastMessage.sentAt">{{
                 timeLabel(entry.lastMessage.sentAt)
               }}</time>
@@ -286,10 +273,10 @@ function timeLabel(value: string) {
     <ConversationRoom
       v-if="selectedId"
       :id="selectedId"
+      :summary="selectedSummary"
       :anchor-id="Number(route.query.mid) || undefined"
       :back-query="pageQuery"
       @updated="refresh"
-      @name="updateName"
       @forbidden="deny"
       @sent="sent"
     />

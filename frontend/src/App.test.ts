@@ -206,7 +206,48 @@ it('uses safe labels for legacy direct rows without looking up members or using 
   }
 })
 
-it('loads an off-page direct link by numeric ID and shows the member list even if the list is empty', async () => {
+it('never adopts a stored direct name while the list is pending or the room is off-page', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  const room = { ...detail, type: 'DIRECT', name: '旧存储名', members: [user, { ...user, id: 9, name: '周明' }] }
+  apiClient.defaults.adapter = async config => ({
+    status: 200, statusText: 'OK', headers: {}, config,
+    data: { code: 'OK', requestId: 'test', message: '', data: room },
+  })
+  let finish!: (page: typeof empty) => void
+  vi.mocked(api.conversations).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await open('/messages?cid=4')
+  expect(view.get('.room header h2').text()).toBe('单聊')
+  finish(empty)
+  await flushPromises()
+  expect(view.get('.room header h2').text()).toBe('单聊')
+  expect(view.text()).toContain('已载入消息记录')
+})
+
+it('uses the latest direct summary even when a silent refresh clears a visible name', async () => {
+  sessionStorage.setItem(sessionKey, login.token)
+  const direct = { ...item, type: 'DIRECT', name: '李敏', memberCount: 2 } as const
+  const room = { ...detail, type: 'DIRECT', name: '', members: [user, { ...user, id: 9, name: '李敏' }] }
+  apiClient.defaults.adapter = async config => ({
+    status: 200, statusText: 'OK', headers: {}, config,
+    data: { code: 'OK', requestId: 'test', message: '', data: room },
+  })
+  vi.mocked(api.conversations).mockResolvedValue({ ...empty, total: 1, items: [direct] })
+  await open('/messages?cid=4')
+  expect(view.get('.room header h2').text()).toBe('李敏')
+  vi.mocked(api.conversations).mockResolvedValue({ ...empty, total: 1, items: [{ ...direct, name: '' }] })
+  vi.useFakeTimers()
+  try {
+    view.getComponent({ name: 'ConversationRoom' }).vm.$emit('updated')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(view.get('.rows strong').text()).toBe('单聊')
+    expect(view.get('.room header h2').text()).toBe('单聊')
+    expect(view.get('.room header .avatar').text()).toBe('单')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('loads an off-page group link by numeric ID and shows the member list even if the list is empty', async () => {
   sessionStorage.setItem(sessionKey, login.token)
   await open('/messages?cid=4')
   expect(view.text()).toContain('已载入消息记录')

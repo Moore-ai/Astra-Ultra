@@ -16,6 +16,7 @@ import { useAgentEntry } from '../composables/agentEntry'
 type S = components['schemas']
 const props = defineProps<{
   id: number
+  summary?: S['ConversationSummary']
   backQuery: Record<string, string | number>
   anchorId?: number
   embedded?: boolean
@@ -26,14 +27,15 @@ const emit = defineEmits<{
   updated: []
   sent: [message: S['Message']]
   forbidden: []
-  name: [id: number, name: string]
   answered: []
 }>()
 const auth = useAuth()
 const router = useRouter()
 const conversation = shallowRef<S['ConversationDetail']>()
-const title = computed(() => (conversation.value ? conversationName(conversation.value, auth.user?.id) : ''))
-watch(title, (name) => emit('name', props.id, name))
+const title = computed(() => {
+  const room = props.summary ?? conversation.value
+  return room ? conversationName(room) : ''
+})
 const failure = ref('')
 const info = ref(false)
 const infoButton = ref<HTMLButtonElement>()
@@ -175,9 +177,8 @@ onBeforeUnmount(() => {
           title.slice(0, 1)
         }}</span>
         <h2 :title="title">{{ title }}</h2>
-        <small>{{
-          conversation.type === 'GROUP' ? '群聊 · ' + conversation.members.length + ' 人' : '单聊'
-        }}</small>
+        <small v-if="conversation.type === 'GROUP'">群聊 · {{ conversation.members.length }} 人</small>
+        <small v-else-if="title !== '单聊'">单聊</small>
         <small v-if="embedded && auth.user" class="viewer">
           {{ auth.user.name }} · {{ roleNames[auth.user.role] }}
         </small>
