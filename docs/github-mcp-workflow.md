@@ -149,11 +149,11 @@
    - 安全/权限/密钥/审计/数据迁移检查；
    - 核对代码质量与可维护性，按下述约定把验收结论和证据写在 PR。
 3. **合并或关闭**：
-   - 门禁通过 → 合并到 `main`（默认 `squash`；提交信息清晰，如 `merge: <PR title> (#N)`），确认提交成功；
+   - 门禁通过 → 使用 **Create a merge commit** 合并到 `main`（不使用 Squash and merge / Rebase and merge；提交信息清晰，如 `merge: <PR title> (#N)`），确认提交成功；
    - 存在阻断项 → 在 PR 本身写明原因和复验条件，保留待修的 PR。对不必要、越界或重复的 PR，说明原因及记录链接后按授权关闭。除非与作者或用户确认，不直接修改作者分支；
    - 合并冲突：先判断是否跨模块/大范围；能协调的让作者 rebase/解决，确需验收处理时在保留作者意图前提下小范围解决并记录。
 4. **处理后状态**：
-   - 核对 PR 已显示 `Merged`，并确认合并提交位于 `main` 的历史中。Squash 合并的核验方式见 §6.1；
+   - 核对 PR 已显示 `Merged`，并确认合并提交位于 `main` 的历史中且包含两个 parent。Merge commit 合并的核验方式见 §6.1；
    - 处理/评估 open 变更请求（按 §4.2/§4.4）；
    - 必要时清理已合并的临时分支，保留四个 `dev/<module>` 长期分支；
    - 输出本轮处理摘要（处理了哪些 PR/Issue、合并/关闭/待办、未解决的阻塞项与原因）给用户。
@@ -243,21 +243,25 @@
 - 验收负责人自己的非合并改动使用 `chore/acceptance-<简述>`（如 `chore/acceptance-ci`、`chore/acceptance-docs`）分支并走 PR；合并 PR 到 `main` 是其常规职责。
 - 其他协作（`docs/`、用户指令的临时任务）分支由验收负责人/用户指定；不得用 `main` 直接作为功能开发分支。
 - 提交：Conventional Commits（`feat(core): ...`、`fix(workbench): ...`、`docs: ...`）；一次提交聚焦一个主题。
-- 合并：默认 **squash merge** 到 `main`（PR 标题符合提交规范；验收负责人执行）。合并后模块 owner 将 `main` 同步回 `dev/<module>`。
+- 合并：所有 PR 合入 `main` 使用 **Create a merge commit**（GitHub Merge pull request），不使用 Squash and merge / Rebase and merge；PR 标题符合提交规范，验收负责人执行。合并后模块 owner 将 `main` 同步回 `dev/<module>`。
 
-#### 核验 squash 合并
+#### 核验 merge commit 合并
 
-GitHub 的 Squash and merge 会将 PR 的改动汇总为 `main` 上的一个新提交。该提交只有一个父提交，长期模块分支仍保留原有提交。分支图没有汇合边是正常结果，PR 头提交也可能无法从 `main` 的祖先链找到。[GitHub 合并方式说明](https://docs.github.com/en/pull-requests/reference/pull-request-merges#squash-and-merge-your-commits)
+GitHub 的 **Create a merge commit** 会在 `main` 上生成一个有两个 parent 的合并提交：第一个 parent 是合并前的 `main` tip，第二个 parent 是 PR 头提交。PR 头提交保留在 `main` 的祖先链中，Git graph 会显示分支汇入 `main` 的汇合边。
 
-在 PR 页面确认状态为 `Merged`、目标分支为 `main`，并记下页面显示的合并提交 SHA。以 [PR #10](https://github.com/zxyzsszws/Astra-Ultra/pull/10) 为例，`dev/frontend` 在合并时的头提交是 `6b245b0`，合并提交是 `aa4fd81`。可在本地核对合并提交是否已进入远端 `main`。
+历史说明：本规则生效前的 squash 合并（例如 PR #10 的 `aa4fd81`、PR #27 的 `c586da1`）仍为单亲提交，不重写已有历史；从本规则生效后的 PR 开始使用 merge commit。
+
+在 PR 页面确认状态为 `Merged`、目标分支为 `main`，并记下页面显示的合并提交 SHA 与 PR 头提交 SHA。以 `<merge-sha>` 和 `<pr-head-sha>` 为例：
 
 ```powershell
 git fetch origin
-git merge-base --is-ancestor aa4fd81 origin/main
-git diff --exit-code 6b245b0 aa4fd81
+git log --format='%h parents:%p %s' -1 <merge-sha>
+git merge-base --is-ancestor <pr-head-sha> origin/main
 ```
 
-`git merge-base --is-ancestor` 返回 0 表示合并提交已进入远端 `main` 的历史。例子中的 `git diff` 返回 0 且没有差异输出，说明这两个提交的文件内容一致。后续核验请使用该 PR 的合并记录和当时的两个 SHA。
+- `git log --format='%h parents:%p %s' -1 <merge-sha>` 应显示两个 parent（合并前的 `main` tip 与 PR 头提交）；
+- `git merge-base --is-ancestor <pr-head-sha> origin/main` 返回 0，表示 PR 头提交已进入远端 `main` 的祖先链；
+- 如果只显示一个 parent 且 PR 头提交不是 `main` 的祖先，说明使用了 squash/rebase 合并，应记录并纠正后续合并操作。
 
 合并后，模块负责人继续使用原有 `dev/<module>` 分支。在干净的工作区合入最新的 `origin/main`，再正常推送。下面以 `dev/frontend` 为例。
 
