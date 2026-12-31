@@ -23,3 +23,11 @@ summarize_conversation 在当前用户可读的 conversationId 内查询。timeR
 - EMPTY 表示范围内无可见消息，属于成功读取。不得擅自扩大窗口、猜测相邻 ID 或声称已读全会话。
 
 当前没有稳定游标。ConversationSummaryTest 固定时钟为 2026-12-31，使用 1500 条 11 月合成消息验证 7/30 天空窗、365 天部分覆盖、转义和引用。ProductionApprovalMysqlTest 在容器中复核真实 Core 裁剪与工具结果回读。
+
+## 连续失败的终止条件
+
+同一轮连续执行期间，工具名、规范化参数和失败原因连续三次相同即停止。按调用计数，同一步的多次调用也依次计入。参数比较忽略对象键顺序、可空字段的 null、字符串两端空白和等值数字的表示差异。对同一会话的 messageIds 整批不可访问，改变猜测 ID、批量大小或查询选项均不算进展。成功（含空窗口和正常分批读取）、不同失败及审批挂起都会中断原计数。总步数仍受 maxSteps 限制。
+
+第三次 tool_result 后检查取消与超时，再在运行锁和事务内条件更新 RUNNING → FAILED、记录审计和轨迹。error 的 code 为 INTERNAL_ERROR，retryable 为 false，message 和历史 run.errorMessage 均为「工具重复失败，已停止执行」。run_finished 的 status 为 FAILED，errorCode 为 INTERNAL_ERROR。模型上游失败统一提示「模型服务暂时不可用」，不透传第三方报错。
+
+AgentRuntimeTest、AgentSseTest 和 ProductionApprovalMysqlTest 覆盖失败恢复、提前停止、实时与回放轨迹及数据库回读。稳定游标未批准，推进场景使用不同的已知可见消息批次验证。

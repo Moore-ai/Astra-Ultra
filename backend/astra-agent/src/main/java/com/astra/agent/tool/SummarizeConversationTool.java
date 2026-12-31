@@ -18,6 +18,8 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class SummarizeConversationTool implements ToolHandler {
+  public static final String INACCESSIBLE_MESSAGES = "部分消息不存在或不可访问";
+
   private final ConversationQuery conversations;
   private final MessageQuery messages;
   private final Clock clock;
@@ -81,7 +83,7 @@ public class SummarizeConversationTool implements ToolHandler {
       for (long id : idSet) {
         MessageQuery.Message message = visible.get(id);
         if (message == null || message.id() != id || message.conversationId() != conversationId) {
-          throw new BusinessException(ErrorCode.FORBIDDEN, "部分消息不存在或不可访问");
+          throw new BusinessException(ErrorCode.FORBIDDEN, INACCESSIBLE_MESSAGES);
         }
       }
       selected = idSet.stream().map(visible::get)
