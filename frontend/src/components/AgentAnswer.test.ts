@@ -75,6 +75,70 @@ function approvalDetail(expiresAt: string): Schemas['AgentRunDetail'] {
 }
 
 describe('AgentAnswer', () => {
+  const trace = { runId: 11, createdAt: '2026-12-29T10:00:02+08:00' }
+  const unsafe = [
+    '', '   ', '未知服务错误', '<b>运行超时</b>', 'Error: at Agent.run(runtime.java:12)',
+    'SELECT * FROM messages', '私有推理：消息正文', '超过最大执行步数 Bearer secret',
+    '事件不存在或不可见' + ' '.repeat(240) + 'api_key=secret',
+  ]
+
+  it.each([
+    '事件不存在或不可见', '必须提供 eventId 或 questionId', '部分消息不存在或不可访问',
+  ])('displays the public tool failure as plain text: %s', (resultSummary) => {
+    const wrapper = mount(AgentAnswer, { props: { detail: detail('RUNNING', [{
+      ...trace, seq: 1, type: 'tool_result',
+      payload: { toolCallId: 31, toolName: 'analyze_event', status: 'FAILED', resultSummary },
+    }]) } })
+    expect(wrapper.get('.trace-detail').text()).toBe(resultSummary)
+    expect(wrapper.get('.trace-detail').element.childElementCount).toBe(0)
+    wrapper.unmount()
+  })
+
+  it.each(unsafe)('rejects untrusted tool and run messages (case %#)', async (message) => {
+    const data = detail('FAILED', [
+      { ...trace, seq: 1, type: 'tool_result',
+        payload: { toolCallId: 31, toolName: 'analyze_event', status: 'FAILED', resultSummary: message } },
+      { ...trace, seq: 2, type: 'error', payload: { code: 'INTERNAL_ERROR', message, retryable: false } },
+    ])
+    data.run.errorMessage = message
+    const wrapper = mount(AgentAnswer, { props: { detail: data } })
+    await wrapper.get('.trace-toggle').trigger('click')
+    expect(wrapper.findAll('.trace-detail').map(node => node.text())).toEqual([
+      '工具执行失败，请稍后重试。', '服务暂时不可用，请稍后重试。',
+    ])
+    expect(wrapper.get('.failure-block').text()).toBe('服务暂时不可用，请稍后重试。')
+    wrapper.unmount()
+  })
+
+  it.each([['FAILED', '超过最大执行步数'], ['TIMEOUT', '运行超时']] as const)(
+    'uses the same public %s reason in SSE, restored traces and run-only history', async (status, message) => {
+      const data = detail(status, [
+        { ...trace, seq: 1, type: 'error', payload: { code: 'INTERNAL_ERROR', message, retryable: false } },
+      ])
+      const wrapper = mount(AgentAnswer, { props: { detail: data } })
+      await wrapper.get('.trace-toggle').trigger('click')
+      expect(wrapper.get('.trace-detail').text()).toBe(message)
+      expect(wrapper.get('.failure-block').text()).toBe(message)
+      const history = detail(status)
+      history.run.errorMessage = message
+      await wrapper.setProps({ detail: history, readonly: true })
+      expect(wrapper.get('.failure-block').text()).toBe(message)
+      await wrapper.setProps({ disconnected: true })
+      expect(wrapper.get('.failure-block').text()).toBe('连接已中断，回答可能不完整。')
+      wrapper.unmount()
+    },
+  )
+
+  it('bounds raw input before trimming and keeps the timeout fallback', async () => {
+    const data = detail('TIMEOUT')
+    data.run.errorMessage = '运行超时'.padEnd(240)
+    const wrapper = mount(AgentAnswer, { props: { detail: data } })
+    expect(wrapper.get('.failure-block').text()).toBe('运行超时')
+    await wrapper.setProps({ detail: { ...data, run: { ...data.run, errorMessage: data.run.errorMessage + ' ' } } })
+    expect(wrapper.get('.failure-block').text()).toBe('本次回答超时，未完成全部步骤。')
+    wrapper.unmount()
+  })
+
   it.each(['SUCCEEDED','FAILED'] as const)('uses a terminal %s trace even when tool rows are stale',async(status)=>{
     const data=approvalDetail('2099-12-29T10:10:00+08:00')
     data.run.status='SUCCEEDED'
