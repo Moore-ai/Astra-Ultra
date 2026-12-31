@@ -79,6 +79,7 @@ describe('AgentAnswer', () => {
   const unsafe = [
     '', '   ', '未知服务错误', '<b>运行超时</b>', 'Error: at Agent.run(runtime.java:12)',
     'SELECT * FROM messages', '私有推理：消息正文', '超过最大执行步数 Bearer secret',
+    '工具重复失败，已停止执行：内部异常', '工具重复失败，已停止执行\napi_key=secret',
     '事件不存在或不可见' + ' '.repeat(240) + 'api_key=secret',
   ]
 
@@ -110,8 +111,12 @@ describe('AgentAnswer', () => {
     wrapper.unmount()
   })
 
-  it.each([['FAILED', '超过最大执行步数'], ['TIMEOUT', '运行超时']] as const)(
-    'uses the same public %s reason in SSE, restored traces and run-only history', async (status, message) => {
+  it.each([
+    ['FAILED', '超过最大执行步数'],
+    ['FAILED', '工具重复失败，已停止执行'],
+    ['TIMEOUT', '运行超时'],
+  ] as const)(
+    'uses the same public %s reason (%s) in SSE and run-only history', async (status, message) => {
       const data = detail(status, [
         { ...trace, seq: 1, type: 'error', payload: { code: 'INTERNAL_ERROR', message, retryable: false } },
       ])

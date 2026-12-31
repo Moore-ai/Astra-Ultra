@@ -80,17 +80,30 @@ const rejectedEvents = [
   { ...trace, seq: 8, type: 'run_finished', payload: { status: 'SUCCEEDED', messageId: 102 } },
 ] satisfies S['AgentTraceEvent'][]
 
-const failureEvents = [
-  events[0],
-  { ...trace, seq: 2, type: 'tool_call',
-    payload: { toolCallId: 31, toolName: 'summarize_conversation', readOnly: true, argumentsSummary: '复测消息' } },
-  { ...trace, seq: 3, type: 'tool_result',
-    payload: { toolCallId: 31, toolName: 'summarize_conversation', status: 'FAILED', resultSummary: '部分消息不存在或不可访问' } },
-  { ...trace, seq: 4, type: 'error', payload: { code: 'INTERNAL_ERROR', message: '超过最大执行步数', retryable: false } },
-  { ...trace, seq: 5, type: 'run_finished', payload: { status: 'FAILED', errorCode: 'INTERNAL_ERROR' } },
-] satisfies S['AgentTraceEvent'][]
+type Failure = { attempts: number; message: string }
 
-async function setup(page: Page, failed = false) {
+function failedTrace({ attempts, message }: Failure): S['AgentTraceEvent'][] {
+  const result: S['AgentTraceEvent'][] = [events[0]]
+  for (let i = 0; i < attempts; i++) {
+    const tool = { toolCallId: 31 + i, toolName: 'summarize_conversation' } as const
+    result.push(
+      { ...trace, seq: 2 * i + 2, type: 'tool_call',
+        payload: { ...tool, readOnly: true, argumentsSummary: '复测消息' } },
+      { ...trace, seq: 2 * i + 3, type: 'tool_result',
+        payload: { ...tool, status: 'FAILED', resultSummary: '部分消息不存在或不可访问' } },
+    )
+  }
+  result.push(
+    { ...trace, seq: result.length + 1, type: 'error',
+      payload: { code: 'INTERNAL_ERROR', message, retryable: false } },
+    { ...trace, seq: result.length + 2, type: 'run_finished',
+      payload: { status: 'FAILED', errorCode: 'INTERNAL_ERROR' } },
+  )
+  return result
+}
+
+async function setup(page: Page, failure?: Failure) {
+  const failureEvents = failure && failedTrace(failure)
   await page.addInitScript(() => sessionStorage.setItem('astra.session.token', 'synthetic'))
   const errors: string[] = []
   const cursors: number[] = []
@@ -132,8 +145,8 @@ async function setup(page: Page, failed = false) {
       deleted = true
       return ok(null)
     }
-    const state = failed ? {
-      ...run, status: 'FAILED', errorCode: 'INTERNAL_ERROR', errorMessage: '超过最大执行步数'.trim(),
+    const state = failure ? {
+      ...run, status: 'FAILED', errorCode: 'INTERNAL_ERROR', errorMessage: failure.message,
     } satisfies S['AgentRunSummary'] : {
       ...run,
       status: complete ? 'SUCCEEDED' : 'WAITING_APPROVAL',
@@ -148,7 +161,7 @@ async function setup(page: Page, failed = false) {
     if (p === '/agent/runs/12')
       return ok({
         run: state,
-        traceEvents: failed ? failureEvents : rejected ? rejectedEvents : events.slice(0, complete ? 8 : 4),
+        traceEvents: failureEvents ?? (rejected ? rejectedEvents : events.slice(0, complete ? 8 : 4)),
         toolCalls: [],
       } satisfies S['AgentRunDetail'])
     if (p === '/agent/runs/12/stream') {
@@ -156,7 +169,7 @@ async function setup(page: Page, failed = false) {
       cursors.push(after)
       // A premature finish must not skip the approval at seq 4. Replay also
       // repeats the last acknowledged text delta to exercise deduplication.
-      const chunk = failed ? failureEvents : after === 0 ? [events[0], events[1], events[7]] : after === 2 ? events.slice(1, 4) : []
+      const chunk = failureEvents ?? (after === 0 ? [events[0], events[1], events[7]] : after === 2 ? events.slice(1, 4) : [])
       const body = chunk
         .map((e) => 'id: ' + e.seq + '\nevent: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n')
         .join('')
@@ -185,29 +198,40 @@ async function setup(page: Page, failed = false) {
   return { errors, cursors, writes }
 }
 
-test('public tool and run failures survive reload without resubscribing', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  const { errors, cursors } = await setup(page, true)
-  await page.goto('/work')
-  const modal = page.getByRole('dialog', { name: 'AI 助手' })
-  for (const phase of ['live', 'history']) {
-    if (phase === 'history') await page.reload()
-    await page.getByRole('button', { name: 'AI 助手', exact: true }).click()
-    if (phase === 'live') {
-      const editor = modal.getByLabel('向 AI 助手提问')
-      await editor.fill(question)
-      await editor.press('Enter')
+for (const failure of [
+  { name: 'failure', attempts: 1, message: '超过最大执行步数' },
+  { name: 'repeated-failure', attempts: 3, message: '工具重复失败，已停止执行' },
+]) {
+  test(`public failure survives reload without resubscribing: ${failure.message}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const { errors, cursors } = await setup(page, failure)
+    await page.goto('/work')
+    const modal = page.getByRole('dialog', { name: 'AI 助手' })
+    for (const phase of ['live', 'history']) {
+      if (phase === 'history') await page.reload()
+      await page.getByRole('button', { name: 'AI 助手', exact: true }).click()
+      if (phase === 'live') {
+        const editor = modal.getByLabel('向 AI 助手提问')
+        await editor.fill(question)
+        await editor.press('Enter')
+      }
+      await expect(modal.locator('[data-status="FAILED"] .failure-block')).toHaveText(failure.message)
+      await modal.locator('.trace-toggle[aria-expanded="false"]').click()
+      const entries = modal.locator('.trace-item')
+      const lastTool = failure.attempts * 2
+      await expect(entries).toHaveCount(lastTool + 3)
+      await expect(entries.nth(lastTool).locator('.trace-detail')).toHaveText('部分消息不存在或不可访问')
+      await expect(entries.nth(lastTool + 1).locator('.trace-detail')).toHaveText(failure.message)
+      await expect(entries.getByText('步骤失败', { exact: true })).toHaveCount(1)
+      await expect(entries.getByText('回答未完成', { exact: true })).toHaveCount(1)
+      await expect(entries.last().locator('.trace-title')).toHaveText('回答未完成')
+      if (process.env.ASTRA_EVIDENCE_DIR)
+        await page.screenshot({ path: `${process.env.ASTRA_EVIDENCE_DIR}/${failure.name}-${phase}.png`, animations: 'disabled' })
     }
-    await expect(modal.locator('[data-status="FAILED"] .failure-block')).toHaveText('超过最大执行步数')
-    await modal.locator('.trace-toggle[aria-expanded="false"]').click()
-    await expect(modal.locator('[data-event-seq="3"] .trace-detail')).toHaveText('部分消息不存在或不可访问')
-    await expect(modal.locator('[data-event-seq="4"] .trace-detail')).toHaveText('超过最大执行步数')
-    if (process.env.ASTRA_EVIDENCE_DIR)
-      await page.screenshot({ path: process.env.ASTRA_EVIDENCE_DIR + '/failure-' + phase + '.png', animations: 'disabled' })
-  }
-  expect(cursors).toEqual([0])
-  expect(errors).toEqual([])
-})
+    expect(cursors).toEqual([0])
+    expect(errors).toEqual([])
+  })
+}
 
 for (const width of [1440, 1024]) {
   for (const code of ['AUTH_ACCOUNT_DISABLED', 'TOKEN_EXPIRED', 'FORBIDDEN'] as const) {
