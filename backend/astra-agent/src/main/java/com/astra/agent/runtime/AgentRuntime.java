@@ -67,7 +67,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class AgentRuntime implements RunResumeTrigger {
   private static final Logger log = LoggerFactory.getLogger(AgentRuntime.class);
-  private static final int TOOL_TRANSCRIPT_MAX = 4000;
 
   private final AgentRunRepository runs;
   private final AgentSessionRepository sessions;
@@ -418,28 +417,9 @@ public class AgentRuntime implements RunResumeTrigger {
       LlmMessage assistant = LlmMessage.assistantToolCalls(List.of(new LlmToolCall(
           callId, call.toolName().wireName(), AgentJson.write(json, call.arguments()))));
       result.add(assistant);
-      result.add(LlmMessage.tool(callId, call.toolName().wireName(), toolTranscript(call)));
+      result.add(LlmMessage.tool(callId, call.toolName().wireName(), ToolTranscript.encode(json, call)));
     }
     return result;
-  }
-
-  private String toolTranscript(ToolCall call) {
-    String content;
-    if (call.status() == ToolCallStatus.SUCCEEDED) {
-      String data = call.resultData() == null ? ""
-          : "；数据：" + AgentJson.write(json, call.resultData());
-      content = call.resultSummary() + data;
-    } else if (call.status() == ToolCallStatus.FAILED) {
-      content = "工具执行失败：" + (call.errorMessage() == null ? call.resultSummary()
-          : call.errorMessage());
-    } else if (call.status() == ToolCallStatus.REJECTED
-        || call.status() == ToolCallStatus.CANCELLED) {
-      content = "工具未执行：" + (call.resultSummary().isBlank() ? "用户取消或审批已失效"
-          : call.resultSummary());
-    } else {
-      content = "工具尚未执行";
-    }
-    return truncate(content, TOOL_TRANSCRIPT_MAX);
   }
 
   private HandleResult handleToolCall(AgentRun run, CurrentUser actor, List<ToolName> allowedTools,
