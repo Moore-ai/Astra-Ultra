@@ -68,10 +68,42 @@ jobs:
         run: mvn -B -DskipTests package
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: frontend
-      - name: Build, wait for all health checks and test the public entry point
+      - name: Check default and opt-in frontend port bindings
         run: |
           python3 scripts/init-env.py
-          docker compose config --quiet
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          default_env = os.environ.copy()
+          lan_env = dict(default_env, ASTRA_HTTP_BIND="192.0.2.10", ASTRA_HTTP_PORT="18080")
+          all_interfaces_env = dict(default_env, ASTRA_HTTP_BIND="0.0.0.0")
+          for env, expected_host, expected_port in (
+              (default_env, "127.0.0.1", "8080"),
+              (lan_env, "192.0.2.10", "18080"),
+              (all_interfaces_env, "0.0.0.0", "8080"),
+          ):
+              config = json.loads(subprocess.check_output(
+                  ["docker", "compose", "config", "--format", "json"], env=env
+              ))
+              published = {
+                  name: service["ports"]
+                  for name, service in config["services"].items()
+                  if service.get("ports")
+              }
+              frontend_ports = published.get("frontend", [])
+              if set(published) != {"frontend"} or len(frontend_ports) != 1:
+                  raise SystemExit("Only the frontend may publish one port")
+              port = frontend_ports[0]
+              actual = (port.get("host_ip"), str(port.get("published")), port.get("target"), port.get("protocol"))
+              expected = (expected_host, expected_port, 80, "tcp")
+              if actual != expected:
+                  raise SystemExit(f"Unexpected frontend port mapping: {actual!r}, expected {expected!r}")
+              print(f"Verified frontend port mapping: {expected_host}:{expected_port} -> 80/tcp")
+          PY
+      - name: Build, wait for all health checks and test the public entry point
+        run: |
           docker compose -f compose.yaml -f compose.dev.yaml config --quiet
           docker compose up -d --build --wait --wait-timeout 240
           docker compose exec -T frontend nginx -t
